@@ -6,7 +6,7 @@ Make the inline MCP Apps tool deliver user responses the way the MCP Apps protoc
 
 ## Status
 
-🔴 **Not Started**
+🟡 **In Progress** — implementation complete, interactive UI testing pending
 
 ## Background
 
@@ -186,38 +186,39 @@ Single `src/docs/instructions.md` with HTML-comment mode markers, filtered in `r
 
 ### Files to Create/Modify
 
-- [ ] `src/utils/blocking-mode.ts` — **new**: `isBlockingMode()` env parsing
-- [ ] `src/tools/user-input-inline.ts` — mode-aware schema/description/handler for `present_ui`; blocking-only exports unchanged
-- [ ] `src/tools/index.ts` — conditional registration of await + internal submit tools
-- [ ] `src/ui/App.tsx` — mode state from `ontoolresult`, `sendMessage` path, `choicesOnly` form variant, transient hint
-- [ ] `src/docs/instructions.md` — mode marker blocks
-- [ ] `src/utils/instructions.ts` — mode-based block filtering
-- [ ] `README.md` — env var docs, mode explanation, config examples
+- [x] `src/utils/blocking-mode.ts` — **new**: `isBlockingMode()` env parsing
+- [x] `src/tools/user-input-inline.ts` — mode-aware schema/description/handler for `present_ui`; blocking-only exports unchanged
+- [x] `src/tools/index.ts` — conditional registration of await + internal submit tools
+- [x] `src/ui/App.tsx` — mode state from `ontoolresult`, `sendMessage` path, `choicesOnly` form variant, two-state hint
+- [x] `src/docs/instructions.md` — mode marker blocks
+- [x] `src/utils/instructions.ts` — mode-based block filtering
+- [x] `src/ui/input-form.html` — `.info-hint` styling, left-align rule for plain buttons
+- [x] `README.md` — env var docs, mode explanation, config examples
 
 ## Implementation Tasks
 
 ### Phase 1: Server-side mode plumbing
 
-- [ ] Add `isBlockingMode()` env parsing (`src/utils/blocking-mode.ts`)
-- [ ] Make `present_ui` schema + description + handler mode-aware (`blocking` flag in `structuredContent`; non-blocking schema requires `options`, drops `showAdditionalFreeInputButton`)
-- [ ] Conditionally register await/internal tools in `src/tools/index.ts`
-- [ ] Add mode markers to `instructions.md` and filtering to `readInstructions()`
+- [x] Add `isBlockingMode()` env parsing (`src/utils/blocking-mode.ts`)
+- [x] Make `present_ui` schema + description + handler mode-aware (`blocking` flag in `structuredContent`; non-blocking schema requires `options`, drops `showAdditionalFreeInputButton`)
+- [x] Conditionally register await/internal tools in `src/tools/index.ts`
+- [x] Add mode markers to `instructions.md` and filtering to `readInstructions()`
 
 ### Phase 2: UI non-blocking path
 
-- [ ] Track mode in `McpAppsApp` from `structuredContent` (including historical-result inference: no `blocking` field + `requestId` → blocking); guard submits until mode known
-- [ ] Implement `app.sendMessage` submit path for option clicks
-- [ ] Add `choicesOnly` variant to `InputForm` (plain buttons, no edit pens / Other / textarea / Submit / Cancel, no submitted latch)
-- [ ] Two-state info hint: standing explanation from first render, transient staging confirmation on click (auto-revert), error hint on `sendMessage` failure
-- [ ] Keep localStorage restore unconditional; skip writes in non-blocking mode
-- [ ] Log host capabilities on connect (diagnostic)
+- [x] Track mode in `McpAppsApp` from `structuredContent` (including historical-result inference: no `blocking` field + `requestId` → blocking); guard submits until mode known
+- [x] Implement `app.sendMessage` submit path for option clicks
+- [x] Add `choicesOnly` variant to `InputForm` (plain buttons, no edit pens / Other / textarea / Submit / Cancel, no submitted latch)
+- [x] Two-state info hint: standing explanation from first render, transient staging confirmation on click (auto-revert), error hint on `sendMessage` failure
+- [x] Keep localStorage restore unconditional; skip writes in non-blocking mode
+- [x] Log host capabilities on connect (diagnostic)
 
 ### Phase 3: Verification & docs
 
 - [ ] Manual test both modes in VS Code Insiders (see Testing Plan)
 - [ ] Regression-test Electron dialog and elicitation tools
-- [ ] Update README (tools section + configuration section)
-- [ ] `pnpm run cleanup && pnpm run build` clean
+- [x] Update README (tools section + configuration section)
+- [x] `pnpm run cleanup && pnpm run build` clean (bundle 657.6 kB, comparable to prior ~656 kB)
 
 ## Testing Plan
 
@@ -267,3 +268,4 @@ The spec/SDK expose a `message` host capability, but host declaration behaviour 
 
 | Date | Summary | Files Changed |
 |---|---|---|
+| 2026-08-04 | Implemented both modes: env helper, mode-aware present_ui (schema/description/handler split into presentUiBlocking/presentUiNonBlocking), conditional tool registration, marker-based instructions filtering, choicesOnly UI variant with ui/message staging and two-state hint, README docs. Server-side smoke tests pass in both modes (tool lists, instructions filtering, schema enforcement, env parsing including "TRUE"/"1"/garbage). UI behaviour untestable outside an MCP Apps host — pending interactive VS Code Copilot Chat testing. | `src/utils/blocking-mode.ts`, `src/tools/user-input-inline.ts`, `src/tools/index.ts`, `src/utils/instructions.ts`, `src/docs/instructions.md`, `src/ui/App.tsx`, `src/ui/input-form.html`, `README.md` |
