@@ -6,7 +6,7 @@ Make the inline MCP Apps tool deliver user responses the way the MCP Apps protoc
 
 ## Status
 
-🟡 **In Progress** — implementation complete, interactive UI testing pending
+🟢 **Complete** — all testing plan items (1–11) verified interactively in VS Code Copilot Chat. (Elicitation tool untested but untouched by this story.)
 
 ## Background
 
@@ -216,8 +216,8 @@ Single `src/docs/instructions.md` with HTML-comment mode markers, filtered in `r
 
 ### Phase 3: Verification & docs
 
-- [ ] Manual test both modes in VS Code Insiders (see Testing Plan) — non-blocking mode fully verified (items 1–5, 9); blocking regression (6) and mixed-mode history (7) pending
-- [ ] Regression-test Electron dialog and elicitation tools
+- [x] Manual test both modes in VS Code Insiders (see Testing Plan) — all items 1–11 verified
+- [ ] Regression-test Electron dialog and elicitation tools — Electron dialog verified (both options-based and free-text-only variants); elicitation tool not yet tested
 - [x] Update README (tools section + configuration section)
 - [x] `pnpm run cleanup && pnpm run build` clean (bundle 657.6 kB, comparable to prior ~656 kB)
 
@@ -230,11 +230,11 @@ Manual testing in VS Code Insiders (MCP Apps host), conducted **interactively wi
 3. ✅ **Pure selector rendering**: no edit pens, no "Other..." button, no textarea, no Submit, no Cancel; standing info hint visible before any click; on click it switches to the staging confirmation (persists until next click/remount)
 4. ✅ **Buttons stay live**: after clicking an option, click a different one → send box content replaced; nothing greys out
 5. ✅ **Free text via chat box**: click an option, edit the staged text before sending; also ignore the staged text and type a fresh message — both arrive as normal user messages
-6. ⏳ **Blocking mode regression**: `USER_INPUT_INLINE_BLOCKING=true` → all five tools listed; full 001/003/004 behaviour (await pattern, edit pens, Other button, disable-on-submit, Cancel, localStorage restore)
-7. ⏳ **Mixed-mode history**: complete a blocking-mode form, restart the server in non-blocking mode, reload the chat → the old form still renders disabled with its status message; new forms are interactive with no Cancel
+6. ✅ **Blocking mode regression**: `USER_INPUT_INLINE_BLOCKING=true` → all five tools listed; full 001/003/004 behaviour (await pattern, edit pens, Other button, disable-on-submit, Cancel, localStorage restore)
+7. ✅ **Mixed-mode history**: complete a blocking-mode form, restart the server in non-blocking mode, reload the chat → the old form still renders disabled with its status message; new forms are interactive with no Cancel
 8. ✅ **Env var parsing** (via CLI smoke tests): `"true"`, `"1"`, `"TRUE"` → blocking; `"false"`, `"0"`, `""`, unset, garbage → non-blocking
 9. ✅ **Schema enforcement**: in non-blocking mode, `present_ui` without `options` fails validation
-10. ⏳ **Electron dialog**: `user_input_dialog` unchanged in both modes
+10. ✅ **Electron dialog**: `user_input_dialog` unchanged in both modes — both options-based and free-text-only (`options: null`) variants confirmed working
 11. ✅ **Build**: bundle builds, size comparable (657.6 kB vs prior ~656 kB)
 
 ## Resolved Decisions
@@ -271,3 +271,5 @@ The spec/SDK expose a `message` host capability, but host declaration behaviour 
 |---|---|---|
 | 2026-08-04 | Implemented both modes: env helper, mode-aware present_ui (schema/description/handler split into presentUiBlocking/presentUiNonBlocking), conditional tool registration, marker-based instructions filtering, choicesOnly UI variant with ui/message staging and two-state hint, README docs. Server-side smoke tests pass in both modes (tool lists, instructions filtering, schema enforcement, env parsing including "TRUE"/"1"/garbage). UI behaviour untestable outside an MCP Apps host — pending interactive VS Code Copilot Chat testing. | `src/utils/blocking-mode.ts`, `src/tools/user-input-inline.ts`, `src/tools/index.ts`, `src/utils/instructions.ts`, `src/docs/instructions.md`, `src/ui/App.tsx`, `src/ui/input-form.html`, `README.md` |
 | 2026-08-04 | Interactive VS Code testing (default non-blocking mode) covered plan items 1–5, 9, 11. Found and fixed a mount-time race in `McpAppsApp`: `choicesOnly` was keyed on `mode === 'non-blocking'`, defaulting to `false` while `mode` was still `null` (before `ontoolresult`), and a separate effect auto-opened the free-text input when `formArgs` was still `{}` (before `ontoolinput`) — together flashing the textarea/edit-pen UI on mount and again on any later remount. Fixed by keying `choicesOnly` on `mode !== 'blocking'` and gating the auto-open-free-text effect on `formArgs.prompt` having arrived. Also, per review: simplified the standing hint text, made the hint persist (no more 4s auto-revert) until the next click or remount, and split the `sendMessage` failure hint into host-rejected (`isError`, observed when the chat send box already has text) vs transport-error paths, both logged in full to console since the SDK only exposes a boolean `isError` with no reason code. Items 6, 7, 10 (blocking-mode regression, mixed-mode history, Electron dialog) not yet covered this session. | `src/ui/App.tsx`, `src/tools/user-input-inline.ts`, `src/docs/instructions.md` |
+| 2026-08-04 | Continued interactive testing after setting `USER_INPUT_INLINE_BLOCKING=true` and reloading the VS Code window. Hit a client-side tool schema cache mismatch: after restarting only the server process (not reloading the window), VS Code's cached JSON schema for `present_ui` still rejected `showAdditionalFreeInputButton` as an unrecognised property even though the server (reached when the field was omitted) then correctly rejected the call for *missing* that same required field — the two enforcement layers were out of sync until a full window reload refreshed the client's tool schema cache. Once resolved: item 6 (blocking regression) passed — all 5 tools registered, present_ui → await_presented_ui two-tool pattern worked, edit-pen "additional text" correctly appended to the response. Item 7 (mixed-mode history) passed after restarting back to default non-blocking — the completed blocking-mode form still rendered disabled with its status message, and a newly presented form was a live non-blocking selector. Item 10 (Electron dialog) not yet covered. | — (no code changes; verification only) |
+| 2026-08-04 | Item 10 (Electron dialog): first attempt returned a blank dialog (no prompt/options rendered, just a Cancel button) and the tool call errored with "User cancelled the input". Reproduced manually by spawning Electron directly with devtools attached and a temporary debug log — that run showed `did-finish-load` firing and `window.__ELECTRON_ARGS__` being set with the correct payload, and the user confirmed the debug window rendered and behaved correctly. A retry through the actual MCP tool then also succeeded (options-based and free-text-only/`options: null` variants both worked), confirming the first failure was a one-off glitch rather than a regression from this story's changes. All testing plan items (1–11) now pass. | — (no code changes; verification only) |
