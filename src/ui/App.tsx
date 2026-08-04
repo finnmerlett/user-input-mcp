@@ -24,6 +24,10 @@ type IpcRenderer = {
   send(channel: string, ...args: unknown[]): void
 }
 
+// This UI config has no node types (browser DOM only); require is only ever
+// present at runtime inside Electron's renderer, guarded by the typeof check
+declare const require: ((id: string) => { ipcRenderer: IpcRenderer }) | undefined
+
 function getIpcRenderer(): IpcRenderer | null {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -99,9 +103,9 @@ function ElectronApp() {
 }
 
 // Non-blocking mode info hint states
-const STANDING_HINT =
-  'Clicking an option puts its text into the chat send box — add any extra details there before sending'
+const STANDING_HINT = 'Click an option to insert text into the chat send box'
 const STAGED_HINT = 'Response placed in the chat box — press Enter to send'
+const SEND_REJECTED_HINT = "Couldn't insert into the chat box (it may already contain text)"
 const SEND_FAILED_HINT = 'Could not reach the chat box — please type your reply in chat'
 
 type McpMode = 'blocking' | 'non-blocking'
@@ -166,15 +170,9 @@ function McpAppsApp() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [selectedOption, setSelectedOption] = useState<string | null>(null)
 
-  // Non-blocking mode: transient hint override (staging confirmation or send
-  // failure), reverting to the standing hint after a few seconds
+  // Non-blocking mode: hint override (staging confirmation or send failure),
+  // persists until the next click or the app remounts — not time-based
   const [hintOverride, setHintOverride] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!hintOverride) return
-    const timer = setTimeout(() => setHintOverride(null), 4000)
-    return () => clearTimeout(timer)
-  }, [hintOverride])
 
   useEffect(() => {
     if (!requestId) return
@@ -214,9 +212,19 @@ function McpAppsApp() {
           role: 'user',
           content: [{ type: 'text', text: value }],
         })
-        setHintOverride(result?.isError ? SEND_FAILED_HINT : STAGED_HINT)
+        if (result?.isError) {
+          // Host explicitly rejected the message (e.g. VS Code declines to
+          // overwrite a non-empty chat send box) — logged in full since the
+          // spec only guarantees `isError`, no reason code
+          console.error('[MCP] Host rejected sendMessage:', result)
+          setHintOverride(SEND_REJECTED_HINT)
+        } else {
+          setHintOverride(STAGED_HINT)
+        }
       } catch (err) {
-        console.error('[MCP] Failed to send message:', err)
+        // Transport/protocol failure (timeout, connection lost, method
+        // unsupported by host) — distinct from an explicit host rejection
+        console.error('[MCP] Failed to send message (transport error):', err)
         setHintOverride(SEND_FAILED_HINT)
       }
       return
@@ -292,7 +300,7 @@ function McpAppsApp() {
       submitted={submitted}
       statusMessage={statusMessage}
       selectedOption={selectedOption}
-      choicesOnly={mode === 'non-blocking'}
+      choicesOnly={mode !== 'blocking'}
       infoHint={mode === 'non-blocking' ? (hintOverride ?? STANDING_HINT) : null}
       app={app}
     />
@@ -368,13 +376,17 @@ function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null
 
   useEffect(() => {
     if (choicesOnly) return
+    // Wait for tool-input args before deciding — formArgs starts empty on
+    // mount, which would otherwise look like "no options" and flash the
+    // free-text input open before the real args (and mode) arrive.
+    if (!prompt) return
     if (!hasOptions) {
       setInputSectionOpen(true)
       setInputSource('other')
     } else {
       setInputSectionOpen(false)
     }
-  }, [hasOptions, choicesOnly])
+  }, [hasOptions, choicesOnly, prompt])
 
   useEffect(() => {
     if (inputSectionOpen && textareaRef.current) {

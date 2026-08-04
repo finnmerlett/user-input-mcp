@@ -243,7 +243,7 @@ const BLOCKING_DESCRIPTION =
   'Display an inline interactive form to collect user input via rich inline UI (requires MCP Apps support). All params required: prompt (string), title (string or null), options (string array of choices or null for free-text only), showAdditionalFreeInputButton (bool — show an extra "Other..." option for pure free-text entry). After calling, you MUST call user_input_inline__await_presented_ui with the returned requestId.'
 
 const NON_BLOCKING_DESCRIPTION =
-  "Display inline multiple-choice buttons to collect user input (requires MCP Apps support). All params required: prompt (string), title (string or null), options (string array of choices, at least one). Clicking a choice places its text into the user's chat input box; their answer arrives as their NEXT CHAT MESSAGE. After calling, you may finish one or two quick tasks, but wrap up and stop generating soon so the UI is not pushed far up the chat — or stop immediately if there is nothing pressing. For free-text questions, do not use this tool — ask directly in chat."
+  "Display inline multiple-choice buttons to collect user input (requires MCP Apps support). All params required: prompt (string), title (string or null), options (string array of choices, at least one). Clicking a choice places its text into the user's chat input box; their answer arrives as their NEXT CHAT MESSAGE. After calling, stop generating so the UI isn't pushed up the chat. For free-text questions, do not use this tool — ask directly in chat."
 
 /**
  * Handler for non-blocking mode: nothing waits server-side. The UI delivers
@@ -254,7 +254,7 @@ async function presentUiNonBlocking(args: unknown): Promise<ServerResult> {
   const localArgs = UserInputInlineNonBlockingSchema.parse(args)
 
   const agentInstruction =
-    'Input UI displayed. The user will send their response from the UI as their NEXT CHAT MESSAGE. You may finish one or two quick tasks in the meantime, but wrap up and stop generating soon so the input UI is not pushed far up the chat — or stop immediately if there is nothing pressing.'
+    'Input UI displayed. The user will send their response from the UI as their NEXT CHAT MESSAGE. Stop generating now so the input UI is not pushed up the chat.'
 
   return {
     content: [

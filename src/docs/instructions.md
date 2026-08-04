@@ -30,7 +30,7 @@ Inline multiple-choice button selector (requires MCP Apps support). All params r
 - `options`: String array of choices (at least one). Clicking a choice places its text into the user's chat input box; they may edit it before sending.
 - `title`: Display title, or null
 
-**Turn-ending pattern**: The user will send their response from the UI in their next chat message. You may finish one or two quick tasks first, but wrap up and stop generating soon so the UI isn't pushed far up the chat — or stop immediately if appropriate. For pure free-text questions, don't use this tool — just ask directly in chat.
+**Turn-ending pattern**: The user will send their response from the UI in their next chat message. Stop generating after calling this so the UI isn't pushed far up the chat. For pure free-text questions, don't use this tool — just ask directly in chat.
 <!-- /MODE:NONBLOCKING -->
 
 ## Easter Egg
