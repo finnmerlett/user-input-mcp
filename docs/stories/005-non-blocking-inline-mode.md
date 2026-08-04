@@ -63,10 +63,10 @@ For `ui/message` the spec says the host **SHOULD** add the message to the conver
    - `user_input_inline__await_presented_ui` and `__internal_do_not_use__submit_inline` are **not registered at all** — omitted from `tools/list` and rejected by `tools/call` (the standard unknown-tool error).
    - The tool is a **pure multi-choice button selector**: plain option buttons only — no per-option edit pens, no "Other..." button, no textarea, no Submit, no Cancel. Free text and nuance happen in the chat send box (edit the staged text, or ignore it and type a fresh message).
    - Schema changes with the mode: `options` becomes **required (min 1 item)**; `showAdditionalFreeInputButton` is **removed** from the schema.
-   - `present_ui` tool description and result text instruct the agent: the user's response will arrive in their **next chat message**. The agent may carry on with one or two quick items in the meantime, but should **wrap up and stop generating soon** so the UI isn't pushed far up the chat — or stop immediately if nothing is pressing. For pure free-text questions the agent should not use this tool at all — just ask in chat.
+   - `present_ui` tool description and result text instruct the agent: the user's response will arrive in their **next chat message** — **stop generating after calling** so the UI isn't pushed far up the chat. (An earlier draft allowed "one or two quick tasks" first; testing showed a plain stop instruction works better.) For pure free-text questions the agent should not use this tool at all — just ask in chat.
    - UI option click → `app.sendMessage({ role: 'user', content: [{ type: 'text', text: option }] })`. In VS Code the text lands in the chat send box for the user to edit/send.
    - Buttons are **never disabled** — there is no reliable "consumed" signal (the user may edit or discard the staged text). Clicking a different option simply stages different text.
-   - A **two-state info hint** below the buttons: from first render it persistently explains the mechanic (e.g. "Clicking an option puts its text into the chat send box — add any extra details there before sending"); on a successful click it switches **transiently** to a confirmation (e.g. "Response placed in the chat box — press Enter to send"), then reverts to the standing hint after a few seconds. Never disabling.
+   - A **two-state info hint** below the buttons: from first render it explains the mechanic ("Click an option to insert text into the chat send box"); on a successful click it switches to a confirmation ("Response placed in the chat box — press Enter to send") which **persists until the next click or remount** (a timed auto-revert was tried and dropped during testing). Never disabling.
    - No localStorage completed-state **writes** (there is no completed state). The restore-on-load path stays **unconditional in both modes**, so historical blocking-mode forms in the same chat still render their disabled/submitted state correctly even when the server now runs non-blocking. Forms created in non-blocking mode have no localStorage entry, so nothing is retrieved for them anyway.
 4. Server `instructions.md` content is mode-aware: the two-tool-pattern instructions only appear in blocking mode; non-blocking mode documents the multi-choice selector and turn-ending pattern.
 5. `user_input_dialog` and `user_input_elicitation` are unaffected in both modes. The Electron adapter (`ElectronApp`) is unaffected.
@@ -75,7 +75,7 @@ For `ui/message` the spec says the host **SHOULD** add the message to the conver
 ### Non-Functional Requirements
 
 1. Mode flag reaches the UI via the server-controlled tool result (`structuredContent`), never guessed client-side — the same static HTML bundle serves both modes.
-2. Graceful degradation is **attempt-based**: if `sendMessage` throws or returns `isError`, show an inline hint telling the user to type their reply in chat. (A preemptive `getHostCapabilities()?.message` check was considered but hosts may not reliably declare the capability; capabilities are logged to the console during testing to inform a future check.)
+2. Graceful degradation is **attempt-based**, with two distinct failure hints: host rejection (`isError: true` — observed in VS Code when the chat send box already contains text) shows "Couldn't insert into the chat box (it may already contain text)", while a transport/protocol error shows "Could not reach the chat box — please type your reply in chat". Both are logged in full to the console since the SDK exposes only a boolean `isError` with no reason code. (A preemptive `getHostCapabilities()?.message` check was considered but hosts may not reliably declare the capability.)
 3. No change to Zod validation/coercion behaviour of shared params.
 
 ## Technical Design
@@ -90,7 +90,7 @@ Blocking mode (USER_INPUT_INLINE_BLOCKING=true) — unchanged:
   agent receives response as tool result; buttons disable; Cancel cancels the await
 
 Non-blocking mode (default) — new:
-  agent → present_ui ──► result { blocking: false, "wrap up and stop soon" } ──► agent winds down
+  agent → present_ui ──► result { blocking: false, "stop generating now" } ──► agent stops
   UI option click ──► app.sendMessage({ role: 'user', content: [option text] })
                               │
                     VS Code stages text in chat send box
@@ -102,15 +102,16 @@ Non-blocking mode (default) — new:
 
 1. Agent calls `user_input_inline__present_ui` with `prompt`, `title`, `options` (required, min 1).
 2. Handler validates args, **skips** `pendingRequests` bookkeeping (and omits `requestId`), and returns:
-   - `content[0].text`: instruction that the user's response will arrive in their next chat message; the agent may finish one or two quick items but should wrap up and stop generating soon (or immediately if appropriate).
+   - `content[0].text`: instruction that the user's response will arrive in their next chat message and to stop generating now.
    - `structuredContent`: `{ blocking: false, prompt, title, options, status: 'presented' }`.
 3. Host renders the form; UI receives args via `tool-input` and the mode flag via `tool-result`.
-4. `McpAppsApp` routes option clicks: `blocking === false` → `app.sendMessage(...)`; the standing info hint switches transiently to a staging confirmation, then reverts.
-5. Agent's turn winds down; the user sends (or edits then sends) the staged message; conversation continues normally.
+4. `McpAppsApp` routes option clicks: `blocking === false` → `app.sendMessage(...)`; the standing info hint switches to a staging confirmation (persisting until the next click or remount).
+5. Agent's turn has ended; the user sends (or edits then sends) the staged message; conversation continues normally.
 
 ### Mode delivery to the UI
 
-- The UI must not act on a submit before it knows the mode. `McpAppsApp` gains a `mode: 'blocking' | 'non-blocking' | null` state, set from `structuredContent` in `ontoolresult`. Until the mode is known, submits are ignored — same as the existing `!requestId` guard. Since `present_ui` returns instantly, the tool result arrives right behind the tool input; the gap is negligible.
+- The UI must not act on a submit before it knows the mode. `McpAppsApp` gains a `mode: 'blocking' | 'non-blocking' | null` state, set from `structuredContent` in `ontoolresult`. Until the mode is known, submits are ignored — same as the existing `!requestId` guard.
+- **Pre-mode rendering defaults to choices-only** (`choicesOnly = mode !== 'blocking'`): while `mode` is still `null` on mount/remount, the form renders the plainer non-blocking variant, and the auto-open-free-text effect additionally waits for `formArgs.prompt` to arrive. Keying on `mode === 'non-blocking'` instead caused a visible flash of the textarea/edit-pen UI on every mount before the tool result arrived (found during testing).
 - **Mode inference must handle historical results**: forms created before this feature (or in blocking mode) carry a `requestId` but no `blocking` field. Rule: `blocking === false` → non-blocking; `blocking === true`, or `blocking` undefined with `requestId` present → blocking. This keeps historical chats rendering with correct blocking-mode behaviour regardless of the server's current mode.
 - Restored-from-history views: the localStorage **restore path runs unconditionally in both modes** (it is keyed on `requestId`, which non-blocking forms don't have — so they simply retrieve nothing). Historical blocking-mode forms therefore still render disabled/submitted correctly in a chat continued under non-blocking mode. Non-blocking forms re-rendered from history remain interactive — clicking one stages text in the send box, which is harmless and user-initiated. Accepted behaviour.
 
@@ -153,19 +154,19 @@ export const AVAILABLE_TOOLS: Record<string, ToolWithHandler> = {
 `USER_INPUT_INLINE_TOOL` becomes mode-aware at construction:
 
 - **Schema** — blocking: unchanged (nullable `options`, `showAdditionalFreeInputButton`). Non-blocking: `prompt` (required), `title` (nullable), `options` (required array, min 1, with `coerceFromStringified`); no `showAdditionalFreeInputButton`.
-- **Description** — blocking: current text ("…you MUST call user_input_inline__await_presented_ui…"). Non-blocking: multi-choice selector framing — "Present multiple-choice buttons inline in the chat. Clicking a choice places its text in the user's chat input box; their answer arrives as their next chat message. You may continue with one or two quick tasks after calling this, but wrap up and stop generating soon so the UI isn't pushed far up the chat — or stop immediately if there's nothing pressing. For free-text questions, don't use this tool — ask directly in chat."
-- **Handler** — blocking: unchanged. Non-blocking: no `requestId`/`pendingRequests`; result text = the wrap-up-and-stop instruction above; `structuredContent.blocking: false`.
+- **Description** — blocking: current text ("…you MUST call user_input_inline__await_presented_ui…"). Non-blocking: multi-choice selector framing — "…Clicking a choice places its text into the user's chat input box; their answer arrives as their NEXT CHAT MESSAGE. After calling, stop generating so the UI isn't pushed up the chat. For free-text questions, do not use this tool — ask directly in chat."
+- **Handler** — blocking: unchanged. Non-blocking: no `requestId`/`pendingRequests`; result text = the stop-generating instruction; `structuredContent.blocking: false`.
 
 ### UI changes (`src/ui/App.tsx`)
 
-- `InputForm` gains a `choicesOnly` boolean prop (Electron: `false`; MCP Apps blocking: `false`; non-blocking: `true`). When set:
+- `InputForm` gains a `choicesOnly` boolean prop (Electron: `false`; MCP Apps: `mode !== 'blocking'`, i.e. `true` in non-blocking mode *and* while mode is unresolved — see the race note above). When set:
   - Options render as plain buttons (no split-button edit segment); no "Other..." button, no textarea/input section, no Submit, no Cancel.
   - `doSubmit` does not latch a local submitted state — buttons stay clickable.
   - Layout heuristics (list vs inline, left-align) compute over the real labels only (no phantom "Something else...").
   - If `options` is somehow empty after filtering, render just the title/prompt card.
 - `McpAppsApp.handleSubmit` branches on mode:
   - blocking → existing `callServerTool` path (unchanged, including localStorage writes).
-  - non-blocking → `app.sendMessage({ role: 'user', content: [{ type: 'text', text }] })`; no submitted state, no localStorage write. The info hint renders from first paint with the standing explanation ("Clicking an option puts its text into the chat send box — add any extra details there before sending"); success swaps it to "Response placed in the chat box — press Enter to send" for ~4s before reverting; `isError`/throw swaps it to a hint to type the reply in chat instead.
+  - non-blocking → `app.sendMessage({ role: 'user', content: [{ type: 'text', text }] })`; no submitted state, no localStorage write. The info hint renders from first paint with the standing explanation ("Click an option to insert text into the chat send box"); success swaps it to "Response placed in the chat box — press Enter to send" (persisting until the next click or remount); host rejection (`isError`) and transport errors swap it to their respective failure hints (see NFR 2).
   - The localStorage restore effect stays as-is (unconditional, keyed on `requestId`) so mixed-mode chat histories render correctly.
 - Log `app.getHostCapabilities()` to the console on connect (diagnostic for the capability-declaration question, NFR 2).
 
@@ -178,7 +179,7 @@ Single `src/docs/instructions.md` with HTML-comment mode markers, filtered in `r
 **Two-tool pattern**: After calling this, you MUST call `user_input_inline__await_presented_ui` …
 <!-- /MODE:BLOCKING -->
 <!-- MODE:NONBLOCKING -->
-**Turn-ending pattern**: The user will send their response from the UI in their next chat message. You may finish one or two quick tasks first, but wrap up and stop generating soon so the UI isn't pushed far up the chat — or stop immediately if appropriate.
+**Turn-ending pattern**: The user will send their response from the UI in their next chat message. Stop generating after calling this so the UI isn't pushed far up the chat.
 <!-- /MODE:NONBLOCKING -->
 ```
 
@@ -215,7 +216,7 @@ Single `src/docs/instructions.md` with HTML-comment mode markers, filtered in `r
 
 ### Phase 3: Verification & docs
 
-- [ ] Manual test both modes in VS Code Insiders (see Testing Plan)
+- [ ] Manual test both modes in VS Code Insiders (see Testing Plan) — non-blocking mode fully verified (items 1–5, 9); blocking regression (6) and mixed-mode history (7) pending
 - [ ] Regression-test Electron dialog and elicitation tools
 - [x] Update README (tools section + configuration section)
 - [x] `pnpm run cleanup && pnpm run build` clean (bundle 657.6 kB, comparable to prior ~656 kB)
@@ -224,21 +225,21 @@ Single `src/docs/instructions.md` with HTML-comment mode markers, filtered in `r
 
 Manual testing in VS Code Insiders (MCP Apps host), conducted **interactively with the user** — Finn will drive the host, click through the UI, and confirm observed behaviour at each step rather than the agent asserting outcomes unverified:
 
-1. **Default mode is non-blocking**: no env var set → `tools/list` shows only `user_input_dialog`, `user_input_elicitation`, `user_input_inline__present_ui`
-2. **Non-blocking option click**: call `present_ui` with options → agent winds down its turn → click an option → text appears in the chat send box → press Enter → agent receives it as a user message
-3. **Pure selector rendering**: no edit pens, no "Other..." button, no textarea, no Submit, no Cancel; standing info hint visible before any click; on click it switches to the staging confirmation, then reverts after a few seconds
-4. **Buttons stay live**: after clicking an option, click a different one → send box content replaced; nothing greys out
-5. **Free text via chat box**: click an option, edit the staged text before sending; also ignore the staged text and type a fresh message — both arrive as normal user messages
-6. **Blocking mode regression**: `USER_INPUT_INLINE_BLOCKING=true` → all five tools listed; full 001/003/004 behaviour (await pattern, edit pens, Other button, disable-on-submit, Cancel, localStorage restore)
-7. **Mixed-mode history**: complete a blocking-mode form, restart the server in non-blocking mode, reload the chat → the old form still renders disabled with its status message; new forms are interactive with no Cancel
-8. **Env var parsing**: `"true"`, `"1"` → blocking; `"false"`, `""`, unset, garbage → non-blocking
-9. **Schema enforcement**: in non-blocking mode, `present_ui` without `options` fails validation
-10. **Electron dialog**: `user_input_dialog` unchanged in both modes
-11. **Build**: bundle builds, size comparable
+1. ✅ **Default mode is non-blocking**: no env var set → `tools/list` shows only `user_input_dialog`, `user_input_elicitation`, `user_input_inline__present_ui`
+2. ✅ **Non-blocking option click**: call `present_ui` with options → agent ends its turn → click an option → text appears in the chat send box → press Enter → agent receives it as a user message
+3. ✅ **Pure selector rendering**: no edit pens, no "Other..." button, no textarea, no Submit, no Cancel; standing info hint visible before any click; on click it switches to the staging confirmation (persists until next click/remount)
+4. ✅ **Buttons stay live**: after clicking an option, click a different one → send box content replaced; nothing greys out
+5. ✅ **Free text via chat box**: click an option, edit the staged text before sending; also ignore the staged text and type a fresh message — both arrive as normal user messages
+6. ⏳ **Blocking mode regression**: `USER_INPUT_INLINE_BLOCKING=true` → all five tools listed; full 001/003/004 behaviour (await pattern, edit pens, Other button, disable-on-submit, Cancel, localStorage restore)
+7. ⏳ **Mixed-mode history**: complete a blocking-mode form, restart the server in non-blocking mode, reload the chat → the old form still renders disabled with its status message; new forms are interactive with no Cancel
+8. ✅ **Env var parsing** (via CLI smoke tests): `"true"`, `"1"`, `"TRUE"` → blocking; `"false"`, `"0"`, `""`, unset, garbage → non-blocking
+9. ✅ **Schema enforcement**: in non-blocking mode, `present_ui` without `options` fails validation
+10. ⏳ **Electron dialog**: `user_input_dialog` unchanged in both modes
+11. ✅ **Build**: bundle builds, size comparable (657.6 kB vs prior ~656 kB)
 
 ## Resolved Decisions
 
-1. **Staging feedback**: ✅ yes, extended to a two-state hint — a standing explanation of the click-to-send-box mechanic shown from first render, switching transiently to a staging confirmation on click and reverting afterwards. Never disabling.
+1. **Staging feedback**: ✅ yes, extended to a two-state hint — a standing explanation of the click-to-send-box mechanic shown from first render, switching to a staging confirmation on click. Final form (post-testing): the confirmation persists until the next click or remount rather than auto-reverting on a timer. Never disabling.
 2. **Env var name**: ✅ `USER_INPUT_INLINE_BLOCKING`.
 3. **Non-blocking form scope**: ✅ pure multi-choice selector — no `showAdditionalFreeInputButton`, no edit pens, no textarea; free text lives in the chat send box. `options` required in this mode; agents ask free-text questions directly in chat. Instructions/descriptions rewritten accordingly.
 4. **`updateModelContext` belt-and-braces**: ✅ no — the staged user message is self-describing; extra context risks confusing the model.
