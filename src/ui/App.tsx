@@ -207,19 +207,26 @@ function McpAppsApp() {
       // via ui/message. The form stays interactive — the user can re-stage a
       // different option or discard the staged text and type their own reply.
       if (action !== 'option' || !value) return
+      // Stage as a markdown blockquote with a blank line after it, so the
+      // send box is prepped for the user to add extra detail below the quote
+      const quotedText = value.split('\n').map((line) => `> ${line}`).join('\n') + '\n\n'
       try {
         const result = await app.sendMessage({
           role: 'user',
-          content: [{ type: 'text', text: value }],
+          content: [{ type: 'text', text: quotedText }],
         })
         if (result?.isError) {
           // Host explicitly rejected the message (e.g. VS Code declines to
           // overwrite a non-empty chat send box) — logged in full since the
-          // spec only guarantees `isError`, no reason code
+          // spec only guarantees `isError`, no reason code. A previously
+          // staged option keeps its highlight.
           console.error('[MCP] Host rejected sendMessage:', result)
           setHintOverride(SEND_REJECTED_HINT)
         } else {
           setHintOverride(STAGED_HINT)
+          // Highlight the last successfully staged option (until remount —
+          // deliberately not persisted to localStorage)
+          setSelectedOption(value)
         }
       } catch (err) {
         // Transport/protocol failure (timeout, connection lost, method
@@ -503,7 +510,7 @@ function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null
               <button
                 key={option}
                 type="button"
-                className="option-button"
+                className={`option-button ${selectedOption === option ? 'active' : ''}`}
                 onClick={() => handleOptionClick(option)}
               >
                 {option}
