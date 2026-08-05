@@ -13,6 +13,40 @@ import { toJsonSchema } from './zod-utils.js'
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
 /**
+ * Preprocess a value that some MCP clients (notably Cline) send as a JSON-stringified
+ * string. Accepts:
+ *   - the value as-is (correct client)
+ *   - a JSON string that parses to the value (Cline, Claude Code, etc.)
+ *   - the literal string "null" for nullable fields
+ */
+const coerceFromStringified = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess((val) => {
+    if (typeof val === 'string') {
+      const trimmed = val.trim()
+      if (trimmed === 'null') return null
+      if (
+        (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+        (trimmed.startsWith('{') && trimmed.endsWith('}'))
+      ) {
+        try {
+          return JSON.parse(trimmed)
+        } catch {
+          return val
+        }
+      }
+    }
+    return val
+  }, schema)
+
+const coerceBoolean = z.preprocess((val) => {
+  if (typeof val === 'string') {
+    if (val === 'true') return true
+    if (val === 'false') return false
+  }
+  return val
+}, z.boolean())
+
+/**
  * Schema for user_input_inline__present_ui tool (MCP Apps inline UI)
  */
 const UserInputInlineSchema = z.object({
@@ -20,21 +54,23 @@ const UserInputInlineSchema = z.object({
     .string()
     .min(1, 'Prompt must not be empty')
     .describe('The question or prompt to display to the user'),
-  title: z
-    .string()
-    .nullable()
-    .describe('Title for the input form, or null for no title'),
-  options: z
-    .array(z.string())
-    .nullable()
-    .describe(
-      'String array of choices, or null for free-text only. User can also add custom free text to any choice. For 3/4+ items, prefix options with numbers or letters to auto-left-align.',
-    ),
-  showAdditionalFreeInputButton: z
-    .boolean()
-    .describe(
-      'Show an extra "Other..." option for pure free-text entry. Set true rather than adding your own "Other"-style item in options.',
-    ),
+  title: coerceFromStringified(
+    z
+      .string()
+      .nullable()
+      .describe('Title for the input form, or null for no title'),
+  ),
+  options: coerceFromStringified(
+    z
+      .array(z.string())
+      .nullable()
+      .describe(
+        'String array of choices, or null for free-text only. User can also add custom free text to any choice. For 3/4+ items, prefix options with numbers or letters to auto-left-align.',
+      ),
+  ),
+  showAdditionalFreeInputButton: coerceBoolean.describe(
+    'Show an extra "Other..." option for pure free-text entry. Set true rather than adding your own "Other"-style item in options.',
+  ),
 })
 
 /**

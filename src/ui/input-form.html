@@ -368,6 +368,29 @@
         color: #cc0000;
       }
     }
+
+    /* Dark mode fallbacks for Electron (no VS Code CSS variables) */
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --vscode-foreground: #fff;
+        --vscode-editor-background: #1e1e1e;
+        --vscode-sideBar-background: #1e1e1e;
+        --vscode-input-background: #2d2d2d;
+        --vscode-input-foreground: #fff;
+        --vscode-input-border: #444;
+        --vscode-button-background: #007acc;
+        --vscode-button-foreground: #fff;
+        --vscode-button-hoverBackground: #0098ff;
+        --vscode-button-secondaryBackground: #3c3c3c;
+        --vscode-button-secondaryForeground: #fff;
+        --vscode-button-secondaryHoverBackground: #4a4a4a;
+        --vscode-focusBorder: #007acc;
+        --vscode-descriptionForeground: #999;
+        --vscode-textLink-foreground: #6ebbfd;
+        --vscode-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        --vscode-font-size: 14px;
+      }
+    }
   </style>
 </head>
 <body>

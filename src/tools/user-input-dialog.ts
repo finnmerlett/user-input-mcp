@@ -68,6 +68,38 @@ function findElectronPath(): string {
 }
 
 /**
+ * Preprocess a value that some MCP clients (notably Cline) send as a JSON-stringified
+ * string. Accepts the value as-is, a JSON string that parses to the value, or the
+ * literal string "null" for nullable fields.
+ */
+const coerceFromStringified = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess((val) => {
+    if (typeof val === 'string') {
+      const trimmed = val.trim()
+      if (trimmed === 'null') return null
+      if (
+        (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+        (trimmed.startsWith('{') && trimmed.endsWith('}'))
+      ) {
+        try {
+          return JSON.parse(trimmed)
+        } catch {
+          return val
+        }
+      }
+    }
+    return val
+  }, schema)
+
+const coerceBoolean = z.preprocess((val) => {
+  if (typeof val === 'string') {
+    if (val === 'true') return true
+    if (val === 'false') return false
+  }
+  return val
+}, z.boolean())
+
+/**
  * Schema for user_input_dialog tool (Electron dialog-based input)
  */
 const UserInputDialogSchema = z.object({
@@ -75,21 +107,38 @@ const UserInputDialogSchema = z.object({
     .string()
     .min(1, 'Prompt must not be empty')
     .describe('The prompt to display to the user'),
-  title: z
-    .string()
-    .optional()
-    .describe('The title of the input dialog (optional)'),
+  title: coerceFromStringified(
+    z
+      .string()
+      .nullable()
+      .describe('The title of the input dialog, or null for the default'),
+  ),
+  options: coerceFromStringified(
+    z
+      .array(z.string())
+      .nullable()
+      .describe(
+        'String array of choices shown as buttons. null means show a free-text textarea only. When provided, an "Other..." free-text option is hidden unless showAdditionalFreeInputButton is true.',
+      ),
+  ),
+  showAdditionalFreeInputButton: coerceBoolean.describe(
+    'Show an extra "Other..." button that reveals a free-text textarea. Ignored when options is null (a textarea is always shown in that case).',
+  ),
 })
 
 /**
  * Show Electron dialog and get user input
-*/
-async function promptUser(prompt: string, title?: string): Promise<string> {
+ */
+async function promptUser(
+  prompt: string,
+  title: string | null,
+  options: string[] | null,
+  showAdditionalFreeInputButton: boolean,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const electronPath = findElectronPath()
-    
-    // Use absolute path to the electron-prompt script
-    const scriptPath = join(__dirname, '..', 'electron-prompt.cjs')
+
+    const scriptPath = join(__dirname, '..', 'electron-main.cjs')
 
     // Verify script exists
     if (!existsSync(scriptPath)) {
@@ -97,10 +146,18 @@ async function promptUser(prompt: string, title?: string): Promise<string> {
       return
     }
 
-    const child = spawn(electronPath, [scriptPath, prompt, title || 'User Input'], {
-      stdio: ['ignore', 'pipe', 'inherit'],
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '' },
-    })
+    // Options is passed as a JSON string so complex values survive the argv round-trip.
+    const optionsArg = options === null ? 'null' : JSON.stringify(options)
+    const titleArg = title ?? 'User Input'
+
+    const child = spawn(
+      electronPath,
+      [scriptPath, prompt, titleArg, optionsArg, String(showAdditionalFreeInputButton)],
+      {
+        stdio: ['ignore', 'pipe', 'inherit'],
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '' },
+      },
+    )
 
     let output = ''
 
@@ -141,14 +198,20 @@ async function promptUser(prompt: string, title?: string): Promise<string> {
 
 export const USER_INPUT_DIALOG_TOOL: ToolWithHandler = {
   name: 'user_input_dialog',
-  description: 'Opens an Electron GUI dialog for user input. The Electron binary is downloaded automatically on first use.',
+  description:
+    'Opens an Electron GUI dialog for user input. The Electron binary is downloaded automatically on first use. Accepts the same options as the inline tool: prompt, title, options (string array of choices shown as buttons, or null for free-text only), and showAdditionalFreeInputButton (adds an "Other..." button that reveals a free-text input).',
   inputSchema: toJsonSchema(UserInputDialogSchema),
   handler: async (args: unknown): Promise<ServerResult> => {
     // Validate input with Zod
     const localArgs = UserInputDialogSchema.parse(args)
 
     try {
-      const userInput = await promptUser(localArgs.prompt, localArgs.title)
+      const userInput = await promptUser(
+        localArgs.prompt,
+        localArgs.title,
+        localArgs.options,
+        localArgs.showAdditionalFreeInputButton,
+      )
 
       return {
         content: [

@@ -1,8 +1,9 @@
 /**
  * MCP Apps User Input Form - React Version
- * 
- * Uses the official React hooks from @modelcontextprotocol/ext-apps/react
- * to handle MCP Apps protocol communication.
+ *
+ * Works in two modes:
+ * - MCP Apps inline: uses @modelcontextprotocol/ext-apps/react hooks
+ * - Electron dialog: reads args from window.__ELECTRON_ARGS__, communicates via IPC
  */
 
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
@@ -10,8 +11,27 @@ import { useApp, useHostStyles } from '@modelcontextprotocol/ext-apps/react'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 
-// Configure marked to treat line breaks as <br> (like the electron version)
 marked.use({ breaks: true })
+
+// Electron environment detection
+declare global {
+  interface Window {
+    __ELECTRON_ARGS__?: FormArgs
+  }
+}
+
+type IpcRenderer = {
+  send(channel: string, ...args: unknown[]): void
+}
+
+function getIpcRenderer(): IpcRenderer | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return (typeof require !== 'undefined') ? require('electron').ipcRenderer : null
+  } catch {
+    return null
+  }
+}
 
 const EditIcon = () => (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -28,36 +48,79 @@ interface FormArgs {
 
 type SubmitAction = 'option' | 'submit' | 'cancel'
 
-export default function App() {
-  // MCP App connection
+function ElectronApp() {
+  const ipc = useMemo(() => getIpcRenderer(), [])
+  const [formArgs, setFormArgs] = useState<FormArgs>(window.__ELECTRON_ARGS__ ?? {})
+  const containerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (window.__ELECTRON_ARGS__) return
+    const handler = () => setFormArgs(window.__ELECTRON_ARGS__ ?? {})
+    window.addEventListener('electron-args-ready', handler)
+    return () => window.removeEventListener('electron-args-ready', handler)
+  }, [])
+
+  // Auto-resize window to fit content
+  useEffect(() => {
+    if (!ipc || !containerRef.current) return
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const height = Math.ceil(entry.contentRect.height) + 40 // body padding
+        ipc.send('resize', height)
+      }
+    })
+    observer.observe(containerRef.current)
+    return () => observer.disconnect()
+  }, [ipc])
+
+  const handleSubmit = useCallback((value: string | null, action: SubmitAction, freeText?: string) => {
+    if (!ipc) return
+    if (action === 'cancel') {
+      ipc.send('cancel')
+      return
+    }
+    let responseText: string
+    if (action === 'option' && freeText) {
+      responseText = `${value}\n\nAdditional text: ${freeText}`
+    } else {
+      responseText = value!
+    }
+    ipc.send('submit', responseText)
+  }, [ipc])
+
+  return (
+    <div ref={containerRef}>
+      <InputForm
+        formArgs={formArgs}
+        onSubmit={handleSubmit}
+      />
+    </div>
+  )
+}
+
+function McpAppsApp() {
   const [requestId, setRequestId] = useState<string | null>(null)
   const [formArgs, setFormArgs] = useState<FormArgs>({})
-  
+
   const { app, isConnected, error } = useApp({
     appInfo: { name: 'UserInputForm', version: '1.0.0' },
     capabilities: {},
     onAppCreated: (app) => {
       app.ontoolinput = (input) => {
-        console.log('[MCP] Tool input received:', input.arguments)
         const args = input.arguments as FormArgs | undefined
-        if (args) {
-          setFormArgs(args)
-        }
+        if (args) setFormArgs(args)
       }
-      
+
       app.ontoolresult = (result) => {
-        console.log('[MCP] Tool result received:', result)
         if (result.structuredContent) {
-          const sc = result.structuredContent as { 
+          const sc = result.structuredContent as {
             requestId?: string
             prompt?: string
             title?: string
             options?: string[]
             showAdditionalFreeInputButton?: boolean
           }
-          if (sc.requestId) {
-            setRequestId(sc.requestId)
-          }
+          if (sc.requestId) setRequestId(sc.requestId)
           if (sc.prompt) {
             setFormArgs({
               prompt: sc.prompt,
@@ -70,33 +133,18 @@ export default function App() {
       }
     },
   })
-  
-  // Apply host styles (with guard for undefined hostContext)
+
   const hostContext = useMemo(() => app?.getHostContext() || {}, [app])
   useHostStyles(app, hostContext)
-  
-  // Form state
-  const [submitted, setSubmitted] = useState(false)
-  // Only open input section by default if no options
-  const [inputSectionOpen, setInputSectionOpen] = useState(() => {
-    // Evaluate initial state based on formArgs (which may be empty at first)
-    if (formArgs.options && Array.isArray(formArgs.options) && formArgs.options.length > 0) return false;
-    return true;
-  });
-  const [textValue, setTextValue] = useState('')
-  const [selectedOption, setSelectedOption] = useState<string | null>(null)
-  const [statusMessage, setStatusMessage] = useState<string | null>(null)
-  // Tracks how the input section was opened: option name (via that option's edit pen) or 'other' (via the Other button)
-  const [inputSource, setInputSource] = useState<string | null>(null)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-  
-  // LocalStorage key prefix for persisting completed state
+
   const STORAGE_KEY_PREFIX = 'mcp-user-input-completed-'
-  
-  // Restore completed state from localStorage when requestId is set
+
+  const [submitted, setSubmitted] = useState(false)
+  const [statusMessage, setStatusMessage] = useState<string | null>(null)
+  const [selectedOption, setSelectedOption] = useState<string | null>(null)
+
   useEffect(() => {
     if (!requestId) return
-    
     try {
       const storedData = localStorage.getItem(`${STORAGE_KEY_PREFIX}${requestId}`)
       if (storedData) {
@@ -109,116 +157,26 @@ export default function App() {
           setSubmitted(true)
           setStatusMessage(parsed.statusMessage)
           setSelectedOption(parsed.selectedOption)
-          setInputSectionOpen(false)
         }
       }
     } catch (err) {
       console.warn('[MCP] Failed to restore state from localStorage:', err)
     }
   }, [requestId])
-  
-  const { prompt, title, options, showAdditionalFreeInputButton } = formArgs
-  
-  // Filter out options that match "something else" pattern (we add our own)
-  const filteredOptions = useMemo(() => {
-    if (!options || !Array.isArray(options)) return undefined
-    const filtered = options.filter(opt => !/^something else[.]*$/i.test(opt))
-    return filtered.length > 0 ? filtered : undefined
-  }, [options])
-  
-  const hasOptions = filteredOptions && filteredOptions.length > 0
-  
-  // Parse prompt as markdown and sanitize to prevent XSS
-  const promptHtmlSafe = useMemo(() => {
-    let text = prompt || 'Please provide your input:'
-    // Unescape newlines that may have been double-escaped in JSON
-    text = text.replace(/\\n/g, '\n')
-    const rawHtml = marked.parse(text) as string
-    const cleanHtml = DOMPurify.sanitize(rawHtml)
-    // Add target="_blank" to all links so they open externally in VS Code/browsers
-    return cleanHtml.replace(/<a /gi, '<a target="_blank" rel="noopener noreferrer" ')
-  }, [prompt])
-  
-  // Derive whether the submitted state included additional text (for highlight logic)
-  const submittedWithText = submitted && statusMessage !== null && statusMessage.includes('with text:')
-  
-  // Determine if we should use list layout
-  const useListLayout = hasOptions && (() => {
-    const allLabels = [...filteredOptions!, 'Something else...']
-    const maxLen = Math.max(...allLabels.map(l => l.length))
-    const totalChars = allLabels.reduce((sum, l) => sum + l.length, 0)
-    return maxLen > 25 || allLabels.length > 4 || totalChars > 50
-  })()
-  
-  // Detect if at least two options start with numbers or letters (e.g. "1.", "1)", "1-", "[1]", "A.", "A)", "A-", "[A]")
-  const useLeftAlign = useListLayout && hasOptions && (() => {
-    const numberPrefixCount = filteredOptions!.filter(opt => {
-      // Check for standard numeric prefix: digit(s) followed by . ) or -
-      const isStandard = /^\s*\d+\s*[.):-]\s*/.test(opt)
-      // Check for bracketed numeric prefix: [ digit(s) ]
-      const isBracketed = /^\s*\[\s*\d+\s*\]\s*/.test(opt)
-      return isStandard || isBracketed
-    }).length
 
-    const letterPrefixCount = filteredOptions!.filter(opt => {
-      // Check for standard letter prefix: letter followed by . ) or -
-      const isStandard = /^\s*[a-zA-Z]\s*[.):-]\s*/.test(opt)
-      // Check for bracketed letter prefix: [ letter ]
-      const isBracketed = /^\s*\[\s*[a-zA-Z]\s*\]\s*/.test(opt)
-      return isStandard || isBracketed
-    }).length
-
-    return numberPrefixCount >= 2 || letterPrefixCount >= 2
-  })()
-  
-  // Initialize input section state based on hasOptions
-  useEffect(() => {
-    // Only open input section if there are no options
-    if (!hasOptions) {
-      setInputSectionOpen(true)
-      setInputSource('other')
-    } else {
-      setInputSectionOpen(false)
-    }
-  }, [hasOptions])
-  
-  // Focus textarea when input section opens
-  useEffect(() => {
-    if (inputSectionOpen && textareaRef.current) {
-      textareaRef.current.focus()
-    }
-  }, [inputSectionOpen])
-  
-  // Auto-resize textarea
-  const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setTextValue(e.target.value)
-    const textarea = e.target
-    textarea.style.height = '32px'
-    textarea.style.overflow = 'hidden'
-    const scrollHeight = textarea.scrollHeight
-    if (scrollHeight > 32) {
-      textarea.style.height = Math.min(scrollHeight, 200) + 'px'
-    }
-    if (scrollHeight > 200) {
-      textarea.style.overflow = 'auto'
-    }
-  }
-  
-  // Submit result to MCP server
-  const submitResult = useCallback(async (
+  const handleSubmit = useCallback(async (
     value: string | null,
     action: SubmitAction,
     freeText?: string
   ) => {
     if (submitted || !app || !requestId) return
-    
+
     setSubmitted(true)
-    
-    // Build response
+
     let responseText: string | undefined
     let newStatusMessage: string | null = null
     let newSelectedOption: string | null = null
-    
+
     if (action === 'cancel') {
       responseText = undefined
       newStatusMessage = 'Cancelled'
@@ -234,11 +192,10 @@ export default function App() {
       responseText = value!
       newStatusMessage = `Submitted: ${value}`
     }
-    
+
     setStatusMessage(newStatusMessage)
     setSelectedOption(newSelectedOption)
-    
-    // Persist completed state to localStorage
+
     try {
       localStorage.setItem(`${STORAGE_KEY_PREFIX}${requestId}`, JSON.stringify({
         submitted: true,
@@ -248,7 +205,7 @@ export default function App() {
     } catch (err) {
       console.warn('[MCP] Failed to persist state to localStorage:', err)
     }
-    
+
     try {
       await app.callServerTool({
         name: '__internal_do_not_use__submit_inline',
@@ -258,62 +215,171 @@ export default function App() {
           cancelled: action === 'cancel',
         },
       })
-      console.log('[MCP] Response stored successfully')
     } catch (err) {
       console.error('[MCP] Failed to store response:', err)
     }
   }, [submitted, app, requestId])
-  
-  // Handle option click
+
+  if (error) {
+    return <div className="form-container">Error: {error.message}</div>
+  }
+
+  if (!isConnected) {
+    return (
+      <div className="form-container">
+        <p className="prompt">Loading...</p>
+      </div>
+    )
+  }
+
+  return (
+    <InputForm
+      formArgs={formArgs}
+      onSubmit={handleSubmit}
+      submitted={submitted}
+      statusMessage={statusMessage}
+      selectedOption={selectedOption}
+      app={app}
+    />
+  )
+}
+
+interface InputFormProps {
+  formArgs: FormArgs
+  onSubmit: (value: string | null, action: SubmitAction, freeText?: string) => void
+  submitted?: boolean
+  statusMessage?: string | null
+  selectedOption?: string | null
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  app?: any
+}
+
+function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null, selectedOption = null, app }: InputFormProps) {
+  const [localSubmitted, setLocalSubmitted] = useState(false)
+  const isSubmitted = submitted || localSubmitted
+
+  const [inputSectionOpen, setInputSectionOpen] = useState(false)
+  const [textValue, setTextValue] = useState('')
+  const [inputSource, setInputSource] = useState<string | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  const { prompt, title, options, showAdditionalFreeInputButton } = formArgs
+
+  const filteredOptions = useMemo(() => {
+    if (!options || !Array.isArray(options)) return undefined
+    const filtered = options.filter(opt => !/^something else[.]*$/i.test(opt))
+    return filtered.length > 0 ? filtered : undefined
+  }, [options])
+
+  const hasOptions = filteredOptions && filteredOptions.length > 0
+
+  const promptHtmlSafe = useMemo(() => {
+    let text = prompt || 'Please provide your input:'
+    text = text.replace(/\\n/g, '\n')
+    const rawHtml = marked.parse(text) as string
+    const cleanHtml = DOMPurify.sanitize(rawHtml)
+    return cleanHtml.replace(/<a /gi, '<a target="_blank" rel="noopener noreferrer" ')
+  }, [prompt])
+
+  const submittedWithText = isSubmitted && statusMessage !== null && statusMessage.includes('with text:')
+
+  const useListLayout = hasOptions && (() => {
+    const allLabels = [...filteredOptions!, 'Something else...']
+    const maxLen = Math.max(...allLabels.map(l => l.length))
+    const totalChars = allLabels.reduce((sum, l) => sum + l.length, 0)
+    return maxLen > 25 || allLabels.length > 4 || totalChars > 50
+  })()
+
+  const useLeftAlign = useListLayout && hasOptions && (() => {
+    const numberPrefixCount = filteredOptions!.filter(opt => {
+      const isStandard = /^\s*\d+\s*[.):-]\s*/.test(opt)
+      const isBracketed = /^\s*\[\s*\d+\s*\]\s*/.test(opt)
+      return isStandard || isBracketed
+    }).length
+
+    const letterPrefixCount = filteredOptions!.filter(opt => {
+      const isStandard = /^\s*[a-zA-Z]\s*[.):-]\s*/.test(opt)
+      const isBracketed = /^\s*\[\s*[a-zA-Z]\s*\]\s*/.test(opt)
+      return isStandard || isBracketed
+    }).length
+
+    return numberPrefixCount >= 2 || letterPrefixCount >= 2
+  })()
+
+  useEffect(() => {
+    if (!hasOptions) {
+      setInputSectionOpen(true)
+      setInputSource('other')
+    } else {
+      setInputSectionOpen(false)
+    }
+  }, [hasOptions])
+
+  useEffect(() => {
+    if (inputSectionOpen && textareaRef.current) {
+      textareaRef.current.focus()
+    }
+  }, [inputSectionOpen])
+
+  const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    setTextValue(e.target.value)
+    const textarea = e.target
+    textarea.style.height = '32px'
+    textarea.style.overflow = 'hidden'
+    const scrollHeight = textarea.scrollHeight
+    if (scrollHeight > 32) {
+      textarea.style.height = Math.min(scrollHeight, 200) + 'px'
+    }
+    if (scrollHeight > 200) {
+      textarea.style.overflow = 'auto'
+    }
+  }
+
+  const doSubmit = useCallback((value: string | null, action: SubmitAction, freeText?: string) => {
+    if (isSubmitted) return
+    setLocalSubmitted(true)
+    onSubmit(value, action, freeText)
+  }, [isSubmitted, onSubmit])
+
   const handleOptionClick = (option: string) => {
     const freeText = inputSectionOpen ? textValue.trim() : undefined
     setInputSectionOpen(false)
     setInputSource(null)
-    submitResult(option, 'option', freeText || undefined)
+    doSubmit(option, 'option', freeText || undefined)
   }
-  
-  // Handle submit
+
   const handleSubmit = () => {
     const value = textValue.trim()
     if (!value) {
       textareaRef.current?.focus()
       return
     }
-    // If text box was opened from an option's edit pen, submit as that option + text
     if (inputSource && inputSource !== 'other') {
       const option = inputSource
       setInputSectionOpen(false)
       setInputSource(null)
-      submitResult(option, 'option', value)
+      doSubmit(option, 'option', value)
     } else {
       setInputSectionOpen(false)
       setInputSource(null)
-      submitResult(value, 'submit', undefined)
+      doSubmit(value, 'submit', undefined)
     }
   }
-  
-  // Handle cancel
+
   const handleCancel = () => {
     setInputSectionOpen(false)
     setInputSource(null)
-    submitResult(null, 'cancel', undefined)
+    doSubmit(null, 'cancel', undefined)
   }
-  
-  // Handle keyboard in textarea
+
   const handleTextareaKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter') {
-      if (e.shiftKey) {
-        // Shift+Enter: allow new line (default behavior)
-        return
-      } else {
-        // Enter: submit
-        e.preventDefault()
-        handleSubmit()
-      }
+      if (e.shiftKey) return
+      e.preventDefault()
+      handleSubmit()
     }
   }
-  
-  // Toggle input section (from edit pen on a specific option)
+
   const toggleInputFromEdit = (option: string) => {
     if (inputSectionOpen && inputSource === option) {
       setInputSectionOpen(false)
@@ -324,7 +390,6 @@ export default function App() {
     }
   }
 
-  // Toggle input section (from the Other button)
   const toggleInputFromOther = () => {
     if (inputSectionOpen && inputSource === 'other') {
       setInputSectionOpen(false)
@@ -334,36 +399,20 @@ export default function App() {
       setInputSource('other')
     }
   }
-  
-  // Loading state
-  if (error) {
-    return <div className="form-container">Error: {error.message}</div>
-  }
-  
-  if (!isConnected) {
-    return (
-      <div className="form-container">
-        <p className="prompt">Loading...</p>
-      </div>
-    )
-  }
-  
+
   return (
-    <div className={`form-container ${submitted ? 'disabled' : ''}`}>
+    <div className={`form-container ${isSubmitted ? 'disabled' : ''}`}>
       {title && <h2 className="title">{title}</h2>}
-      <div 
-        className="prompt" 
-        dangerouslySetInnerHTML={{ __html: promptHtmlSafe }} 
+      <div
+        className="prompt"
+        dangerouslySetInnerHTML={{ __html: promptHtmlSafe }}
         onClick={(e) => {
-          // Intercept link clicks to force external opening in environments like VS Code webviews
           const target = e.target as HTMLElement
           const anchor = target.closest('a')
           if (anchor && anchor.href) {
             e.preventDefault()
             if (app) {
-              app.openLink({ url: anchor.href }).catch(err => {
-                console.error('[MCP] Failed to open link:', err)
-                // Fallback for standard browsers
+              app.openLink({ url: anchor.href }).catch(() => {
                 window.open(anchor.href, '_blank', 'noopener,noreferrer')
               })
             } else {
@@ -372,9 +421,8 @@ export default function App() {
           }
         }}
       />
-      
-      {/* Options */}
-      {(hasOptions || !submitted) && (
+
+      {(hasOptions || !isSubmitted) && (
         <div className={`options-container ${useListLayout ? 'layout-list' : ''} ${useLeftAlign ? 'left-align' : ''}`}>
           {hasOptions && filteredOptions!.map((option) => (
             <div key={option} className="split-button">
@@ -382,7 +430,7 @@ export default function App() {
                 type="button"
                 className={`split-main option-button ${selectedOption === option && !submittedWithText ? 'active' : ''} ${(inputSource === option && inputSectionOpen) || (selectedOption === option && submittedWithText) ? 'semi-active' : ''}`}
                 onClick={() => handleOptionClick(option)}
-                disabled={submitted}
+                disabled={isSubmitted}
               >
                 {option}
               </button>
@@ -390,31 +438,29 @@ export default function App() {
                 type="button"
                 className={`split-edit option-button ${(inputSource === option && inputSectionOpen) || (selectedOption === option && submittedWithText) ? 'active' : ''} ${selectedOption === option && !submittedWithText ? 'semi-active' : ''}`}
                 onClick={() => toggleInputFromEdit(option)}
-                disabled={submitted}
+                disabled={isSubmitted}
                 aria-label={`Add text to ${option}`}
               >
                 <EditIcon />
               </button>
             </div>
           ))}
-          
+
           {hasOptions && showAdditionalFreeInputButton !== false && (
             <button
               type="button"
-              className={`option-button something-else-btn ${(inputSectionOpen && inputSource === 'other') || (submitted && !selectedOption && statusMessage && statusMessage !== 'Cancelled') ? 'active' : ''}`}
+              className={`option-button something-else-btn ${(inputSectionOpen && inputSource === 'other') || (isSubmitted && !selectedOption && statusMessage && statusMessage !== 'Cancelled') ? 'active' : ''}`}
               onClick={toggleInputFromOther}
-              disabled={submitted}
+              disabled={isSubmitted}
               aria-label="Something else"
             >
               {useListLayout && <>Something else...&nbsp;</>}{!useListLayout && <>Other...&nbsp;</>}<EditIcon />
             </button>
           )}
-          
-          {/* Spacer */}
+
           <div className="cancel-spacer" />
-          
-          {/* Cancel in options (hidden when input section open or submitted) */}
-          {!inputSectionOpen && !submitted && (
+
+          {!inputSectionOpen && !isSubmitted && (
             <button
               type="button"
               className="option-button cancel-btn"
@@ -425,9 +471,8 @@ export default function App() {
           )}
         </div>
       )}
-      
-      {/* Input section */}
-      {inputSectionOpen && !submitted && (
+
+      {inputSectionOpen && !isSubmitted && (
         <div className="input-section">
           <div className="textarea-container">
             <textarea
@@ -440,7 +485,7 @@ export default function App() {
               rows={1}
             />
           </div>
-          
+
           <div className="button-container">
             <button
               type="button"
@@ -459,11 +504,19 @@ export default function App() {
           </div>
         </div>
       )}
-      
-      {/* Status message */}
+
       {statusMessage && (
         <div className="selected-option">{statusMessage}</div>
       )}
     </div>
   )
+}
+
+export default function App() {
+  const isElectron = typeof window !== 'undefined' && (
+    window.__ELECTRON_ARGS__ !== undefined || getIpcRenderer() !== null
+  )
+
+  if (isElectron) return <ElectronApp />
+  return <McpAppsApp />
 }
