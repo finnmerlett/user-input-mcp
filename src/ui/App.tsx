@@ -50,7 +50,9 @@ interface FormArgs {
   showAdditionalFreeInputButton?: boolean
 }
 
-type SubmitAction = 'option' | 'submit' | 'cancel'
+// 'option-edit' is only emitted in choicesOnly (non-blocking) mode: the
+// edit-pen segment stages the option with trailing blank lines for detail
+type SubmitAction = 'option' | 'option-edit' | 'submit' | 'cancel'
 
 function ElectronApp() {
   const ipc = useMemo(() => getIpcRenderer(), [])
@@ -169,6 +171,9 @@ function McpAppsApp() {
   const [submitted, setSubmitted] = useState(false)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [selectedOption, setSelectedOption] = useState<string | null>(null)
+  // Non-blocking mode: which segment of the split button last staged
+  // successfully — drives the active/semi-active highlight pairing
+  const [selectedVia, setSelectedVia] = useState<'main' | 'edit' | null>(null)
 
   // Non-blocking mode: hint override (staging confirmation or send failure),
   // persists until the next click or the app remounts — not time-based
@@ -206,10 +211,11 @@ function McpAppsApp() {
       // Nothing waits server-side: stage the choice in the host's chat input
       // via ui/message. The form stays interactive — the user can re-stage a
       // different option or discard the staged text and type their own reply.
-      if (action !== 'option' || !value) return
-      // Stage as a markdown blockquote with a blank line after it, so the
-      // send box is prepped for the user to add extra detail below the quote
-      const quotedText = value.split('\n').map((line) => `> ${line}`).join('\n') + '\n\n'
+      if ((action !== 'option' && action !== 'option-edit') || !value) return
+      // Stage as a markdown blockquote; the edit-pen segment adds a blank
+      // line after it so the send box is prepped for extra detail below
+      const quoted = value.split('\n').map((line) => `> ${line}`).join('\n')
+      const quotedText = action === 'option-edit' ? quoted + '\n\n' : quoted
       try {
         const result = await app.sendMessage({
           role: 'user',
@@ -224,9 +230,10 @@ function McpAppsApp() {
           setHintOverride(SEND_REJECTED_HINT)
         } else {
           setHintOverride(STAGED_HINT)
-          // Highlight the last successfully staged option (until remount —
-          // deliberately not persisted to localStorage)
+          // Highlight the last successfully staged option and remember which
+          // segment staged it (until remount — deliberately not persisted)
           setSelectedOption(value)
+          setSelectedVia(action === 'option-edit' ? 'edit' : 'main')
         }
       } catch (err) {
         // Transport/protocol failure (timeout, connection lost, method
@@ -307,6 +314,7 @@ function McpAppsApp() {
       submitted={submitted}
       statusMessage={statusMessage}
       selectedOption={selectedOption}
+      selectedVia={selectedVia}
       choicesOnly={mode !== 'blocking'}
       infoHint={mode === 'non-blocking' ? (hintOverride ?? STANDING_HINT) : null}
       app={app}
@@ -320,8 +328,11 @@ interface InputFormProps {
   submitted?: boolean
   statusMessage?: string | null
   selectedOption?: string | null
-  /** Non-blocking mode: plain multi-choice buttons only — no edit pens,
-   * "Other..." button, textarea, Submit or Cancel, and no submitted latch */
+  /** Non-blocking mode: which split-button segment last staged successfully */
+  selectedVia?: 'main' | 'edit' | null
+  /** Non-blocking mode: split-button choices only — no "Other..." button,
+   * textarea, Submit or Cancel, and no submitted latch. Main segment stages
+   * the quoted option; edit segment stages it with blank lines for detail. */
   choicesOnly?: boolean
   /** Non-blocking mode: standing/transient hint shown below the options */
   infoHint?: string | null
@@ -329,7 +340,7 @@ interface InputFormProps {
   app?: any
 }
 
-function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null, selectedOption = null, choicesOnly = false, infoHint = null, app }: InputFormProps) {
+function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null, selectedOption = null, selectedVia = null, choicesOnly = false, infoHint = null, app }: InputFormProps) {
   const [localSubmitted, setLocalSubmitted] = useState(false)
   const isSubmitted = submitted || localSubmitted
 
@@ -507,14 +518,23 @@ function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null
         <div className={`options-container ${useListLayout ? 'layout-list' : ''} ${useLeftAlign ? 'left-align' : ''}`}>
           {hasOptions && filteredOptions!.map((option) => (
             choicesOnly ? (
-              <button
-                key={option}
-                type="button"
-                className={`option-button ${selectedOption === option ? 'active' : ''}`}
-                onClick={() => handleOptionClick(option)}
-              >
-                {option}
-              </button>
+              <div key={option} className="split-button">
+                <button
+                  type="button"
+                  className={`split-main option-button ${selectedOption === option && selectedVia === 'main' ? 'active' : ''} ${selectedOption === option && selectedVia === 'edit' ? 'semi-active' : ''}`}
+                  onClick={() => doSubmit(option, 'option')}
+                >
+                  {option}
+                </button>
+                <button
+                  type="button"
+                  className={`split-edit option-button ${selectedOption === option && selectedVia === 'edit' ? 'active' : ''} ${selectedOption === option && selectedVia === 'main' ? 'semi-active' : ''}`}
+                  onClick={() => doSubmit(option, 'option-edit')}
+                  aria-label={`Insert ${option} with space for extra details`}
+                >
+                  <EditIcon />
+                </button>
+              </div>
             ) : (
               <div key={option} className="split-button">
                 <button
