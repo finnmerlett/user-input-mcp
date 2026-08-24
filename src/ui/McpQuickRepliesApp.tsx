@@ -1,6 +1,6 @@
 /**
  * Quick-replies adapter (user_input_quick_replies): nothing waits server-side.
- * Clicking an option stages its text in the host's chat send box via the MCP
+ * Staging an option puts its text in the host's chat send box via the MCP
  * Apps ui/message request; the user's answer arrives as their next chat
  * message. Buttons never disable, nothing is persisted, and no localStorage
  * is touched.
@@ -8,7 +8,7 @@
 
 import { useState, useEffect, useCallback } from 'react'
 
-import { InputForm, type SubmitAction } from './InputForm'
+import { QuickReplySelector } from './QuickReplySelector'
 import { useMcpApp } from './useMcpApp'
 
 // Info hint states
@@ -38,19 +38,12 @@ export function McpQuickRepliesApp() {
     }
   }, [app, isConnected])
 
-  const handleSubmit = useCallback(async (
-    value: string | null,
-    action: SubmitAction,
-  ) => {
+  const handleStage = useCallback(async (option: string, via: 'main' | 'edit') => {
     if (!app) return
-    // Stage the choice in the host's chat input via ui/message. The form
-    // stays interactive — the user can re-stage a different option or
-    // discard the staged text and type their own reply.
-    if ((action !== 'option' && action !== 'option-edit') || !value) return
     // Stage as a markdown blockquote; the edit-pen segment adds a blank
     // line after it so the send box is prepped for extra detail below
-    const quoted = value.split('\n').map((line) => `> ${line}`).join('\n')
-    const quotedText = action === 'option-edit' ? quoted + '\n\n' : quoted
+    const quoted = option.split('\n').map((line) => `> ${line}`).join('\n')
+    const quotedText = via === 'edit' ? quoted + '\n\n' : quoted
     try {
       const result = await app.sendMessage({
         role: 'user',
@@ -65,8 +58,8 @@ export function McpQuickRepliesApp() {
         setHintOverride(SEND_REJECTED_HINT)
       } else {
         setHintOverride(STAGED_HINT)
-        setSelectedOption(value)
-        setSelectedVia(action === 'option-edit' ? 'edit' : 'main')
+        setSelectedOption(option)
+        setSelectedVia(via)
       }
     } catch (err) {
       // Transport/protocol failure (timeout, connection lost, method
@@ -89,13 +82,12 @@ export function McpQuickRepliesApp() {
   }
 
   return (
-    <InputForm
+    <QuickReplySelector
       formArgs={formArgs}
-      onSubmit={handleSubmit}
       selectedOption={selectedOption}
       selectedVia={selectedVia}
-      choicesOnly
       infoHint={hintOverride ?? STANDING_HINT}
+      onStage={handleStage}
       app={app}
     />
   )

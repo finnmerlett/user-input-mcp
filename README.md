@@ -117,7 +117,11 @@ src/
 │   └── zod-utils.ts               # Zod → JSON Schema conversion
 ├── ui/
 │   ├── App.tsx                    # Entry switch between the three adapters
-│   ├── InputForm.tsx              # Shared presentational form component
+│   ├── InputForm.tsx              # Form component (Electron + blocking inline)
+│   ├── QuickReplySelector.tsx     # Quick-replies option selector component
+│   ├── PromptCard.tsx             # Shared title + markdown prompt
+│   ├── optionLayout.ts            # Shared option filtering/layout heuristics
+│   ├── EditIcon.tsx               # Shared edit-pen icon
 │   ├── ElectronApp.tsx            # Electron dialog adapter (IPC)
 │   ├── McpFormApp.tsx             # Blocking inline form adapter
 │   ├── McpQuickRepliesApp.tsx     # Quick-replies adapter (ui/message)
