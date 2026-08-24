@@ -64,10 +64,16 @@ function ElectronApp() {
   const containerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (window.__ELECTRON_ARGS__) return
-    const handler = () => setFormArgs(window.__ELECTRON_ARGS__ ?? {})
-    window.addEventListener('electron-args-ready', handler)
-    return () => window.removeEventListener('electron-args-ready', handler)
+    const sync = () => {
+      if (window.__ELECTRON_ARGS__) setFormArgs(window.__ELECTRON_ARGS__)
+    }
+    // Args can land at any point relative to mount: before render (picked up
+    // by the initial state), between render and this effect (picked up by the
+    // sync call — returning early here would drop them and render a blank
+    // dialog), or later (picked up by the event listener).
+    sync()
+    window.addEventListener('electron-args-ready', sync)
+    return () => window.removeEventListener('electron-args-ready', sync)
   }, [])
 
   // Auto-resize window to fit content
