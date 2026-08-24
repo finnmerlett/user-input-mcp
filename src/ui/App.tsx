@@ -1,8 +1,9 @@
 /**
  * MCP Apps User Input Form - React Version
  *
- * Works in two modes:
- * - MCP Apps inline: uses @modelcontextprotocol/ext-apps/react hooks
+ * One bundle, three variants:
+ * - MCP Apps input form (blocking tool): uses @modelcontextprotocol/ext-apps/react hooks
+ * - MCP Apps quick replies (non-blocking tool): same hooks, selected by an injected flag
  * - Electron dialog: reads args from window.__ELECTRON_ARGS__, communicates via IPC
  */
 
@@ -13,16 +14,23 @@ import DOMPurify from 'dompurify'
 
 marked.use({ breaks: true })
 
-// Electron environment detection
+// Environment detection globals
 declare global {
   interface Window {
     __ELECTRON_ARGS__?: FormArgs
+    /** Injected ahead of the bundle by the quick-replies resource; absent
+     * when served as the input-form resource (the blocking tool's UI) */
+    __MCP_UI_VARIANT__?: string
   }
 }
 
 type IpcRenderer = {
   send(channel: string, ...args: unknown[]): void
 }
+
+// This UI config has no node types (browser DOM only); require is only ever
+// present at runtime inside Electron's renderer, guarded by the typeof check
+declare const require: ((id: string) => { ipcRenderer: IpcRenderer }) | undefined
 
 function getIpcRenderer(): IpcRenderer | null {
   try {
@@ -46,7 +54,9 @@ interface FormArgs {
   showAdditionalFreeInputButton?: boolean
 }
 
-type SubmitAction = 'option' | 'submit' | 'cancel'
+// 'option-edit' is only emitted in choicesOnly (quick-replies) mode: the
+// edit-pen segment stages the option with trailing blank lines for detail
+type SubmitAction = 'option' | 'option-edit' | 'submit' | 'cancel'
 
 function ElectronApp() {
   const ipc = useMemo(() => getIpcRenderer(), [])
@@ -54,10 +64,16 @@ function ElectronApp() {
   const containerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (window.__ELECTRON_ARGS__) return
-    const handler = () => setFormArgs(window.__ELECTRON_ARGS__ ?? {})
-    window.addEventListener('electron-args-ready', handler)
-    return () => window.removeEventListener('electron-args-ready', handler)
+    const sync = () => {
+      if (window.__ELECTRON_ARGS__) setFormArgs(window.__ELECTRON_ARGS__)
+    }
+    // Args can land at any point relative to mount: before render (picked up
+    // by the initial state), between render and this effect (picked up by the
+    // sync call — returning early here would drop them and render a blank
+    // dialog), or later (picked up by the event listener).
+    sync()
+    window.addEventListener('electron-args-ready', sync)
+    return () => window.removeEventListener('electron-args-ready', sync)
   }, [])
 
   // Auto-resize window to fit content
@@ -98,8 +114,23 @@ function ElectronApp() {
   )
 }
 
-function McpAppsApp() {
+// Quick-replies info hint states
+const STANDING_HINT = 'Click an option to insert text into the chat send box'
+const STAGED_HINT = 'Response placed in the chat box — press Enter to send'
+const SEND_REJECTED_HINT = "Couldn't insert into the chat box (it may already contain text)"
+const SEND_FAILED_HINT = 'Could not reach the chat box — please type your reply in chat'
+
+// Which inline UI this render serves — fixed by the tool call (each tool has
+// its own resource URI), never inferred from result or storage state
+type UiVariant = 'form' | 'quick-replies'
+
+function McpAppsApp({ variant }: { variant: UiVariant }) {
+  const quickReplies = variant === 'quick-replies'
   const [requestId, setRequestId] = useState<string | null>(null)
+  // Legacy: results from the retired non-blocking mode of present_ui carry no
+  // requestId (and never wrote a localStorage entry), so no response can be
+  // collected — render them as the blocking form in its cancelled state
+  const [legacyCancelled, setLegacyCancelled] = useState(false)
   const [formArgs, setFormArgs] = useState<FormArgs>({})
 
   const { app, isConnected, error } = useApp({
@@ -120,7 +151,10 @@ function McpAppsApp() {
             options?: string[]
             showAdditionalFreeInputButton?: boolean
           }
-          if (sc.requestId) setRequestId(sc.requestId)
+          if (!quickReplies) {
+            if (sc.requestId) setRequestId(sc.requestId)
+            else setLegacyCancelled(true)
+          }
           if (sc.prompt) {
             setFormArgs({
               prompt: sc.prompt,
@@ -137,11 +171,26 @@ function McpAppsApp() {
   const hostContext = useMemo(() => app?.getHostContext() || {}, [app])
   useHostStyles(app, hostContext)
 
+  // Diagnostic: hosts may or may not declare the ui/message capability (see
+  // story 005) — log what this host reports so we can add a proper check later
+  useEffect(() => {
+    if (quickReplies && app && isConnected) {
+      console.log('[MCP] Host capabilities:', app.getHostCapabilities())
+    }
+  }, [quickReplies, app, isConnected])
+
   const STORAGE_KEY_PREFIX = 'mcp-user-input-completed-'
 
   const [submitted, setSubmitted] = useState(false)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [selectedOption, setSelectedOption] = useState<string | null>(null)
+  // Quick replies: which segment of the split button last staged
+  // successfully — drives the active/semi-active highlight pairing
+  const [selectedVia, setSelectedVia] = useState<'main' | 'edit' | null>(null)
+
+  // Quick replies: hint override (staging confirmation or send failure),
+  // persists until the next click or the app remounts — not time-based
+  const [hintOverride, setHintOverride] = useState<string | null>(null)
 
   useEffect(() => {
     if (!requestId) return
@@ -169,7 +218,46 @@ function McpAppsApp() {
     action: SubmitAction,
     freeText?: string
   ) => {
-    if (submitted || !app || !requestId) return
+    if (!app) return
+
+    if (quickReplies) {
+      // Nothing waits server-side: stage the choice in the host's chat input
+      // via ui/message. The form stays interactive — the user can re-stage a
+      // different option or discard the staged text and type their own reply.
+      if ((action !== 'option' && action !== 'option-edit') || !value) return
+      // Stage as a markdown blockquote; the edit-pen segment adds a blank
+      // line after it so the send box is prepped for extra detail below
+      const quoted = value.split('\n').map((line) => `> ${line}`).join('\n')
+      const quotedText = action === 'option-edit' ? quoted + '\n\n' : quoted
+      try {
+        const result = await app.sendMessage({
+          role: 'user',
+          content: [{ type: 'text', text: quotedText }],
+        })
+        if (result?.isError) {
+          // Host explicitly rejected the message (e.g. VS Code declines to
+          // overwrite a non-empty chat send box) — logged in full since the
+          // spec only guarantees `isError`, no reason code. A previously
+          // staged option keeps its highlight.
+          console.error('[MCP] Host rejected sendMessage:', result)
+          setHintOverride(SEND_REJECTED_HINT)
+        } else {
+          setHintOverride(STAGED_HINT)
+          // Highlight the last successfully staged option and remember which
+          // segment staged it (until remount — deliberately not persisted)
+          setSelectedOption(value)
+          setSelectedVia(action === 'option-edit' ? 'edit' : 'main')
+        }
+      } catch (err) {
+        // Transport/protocol failure (timeout, connection lost, method
+        // unsupported by host) — distinct from an explicit host rejection
+        console.error('[MCP] Failed to send message (transport error):', err)
+        setHintOverride(SEND_FAILED_HINT)
+      }
+      return
+    }
+
+    if (submitted || !requestId) return
 
     setSubmitted(true)
 
@@ -218,7 +306,7 @@ function McpAppsApp() {
     } catch (err) {
       console.error('[MCP] Failed to store response:', err)
     }
-  }, [submitted, app, requestId])
+  }, [submitted, app, requestId, quickReplies])
 
   if (error) {
     return <div className="form-container">Error: {error.message}</div>
@@ -236,9 +324,12 @@ function McpAppsApp() {
     <InputForm
       formArgs={formArgs}
       onSubmit={handleSubmit}
-      submitted={submitted}
-      statusMessage={statusMessage}
+      submitted={submitted || legacyCancelled}
+      statusMessage={legacyCancelled ? 'Cancelled' : statusMessage}
       selectedOption={selectedOption}
+      selectedVia={selectedVia}
+      choicesOnly={quickReplies}
+      infoHint={quickReplies ? (hintOverride ?? STANDING_HINT) : null}
       app={app}
     />
   )
@@ -250,11 +341,19 @@ interface InputFormProps {
   submitted?: boolean
   statusMessage?: string | null
   selectedOption?: string | null
+  /** Quick replies: which split-button segment last staged successfully */
+  selectedVia?: 'main' | 'edit' | null
+  /** Quick replies: split-button choices only — no "Other..." button,
+   * textarea, Submit or Cancel, and no submitted latch. Main segment stages
+   * the quoted option; edit segment stages it with blank lines for detail. */
+  choicesOnly?: boolean
+  /** Quick replies: standing/transient hint shown below the options */
+  infoHint?: string | null
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   app?: any
 }
 
-function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null, selectedOption = null, app }: InputFormProps) {
+function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null, selectedOption = null, selectedVia = null, choicesOnly = false, infoHint = null, app }: InputFormProps) {
   const [localSubmitted, setLocalSubmitted] = useState(false)
   const isSubmitted = submitted || localSubmitted
 
@@ -284,7 +383,7 @@ function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null
   const submittedWithText = isSubmitted && statusMessage !== null && statusMessage.includes('with text:')
 
   const useListLayout = hasOptions && (() => {
-    const allLabels = [...filteredOptions!, 'Something else...']
+    const allLabels = choicesOnly ? [...filteredOptions!] : [...filteredOptions!, 'Something else...']
     const maxLen = Math.max(...allLabels.map(l => l.length))
     const totalChars = allLabels.reduce((sum, l) => sum + l.length, 0)
     return maxLen > 25 || allLabels.length > 4 || totalChars > 50
@@ -307,13 +406,18 @@ function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null
   })()
 
   useEffect(() => {
+    if (choicesOnly) return
+    // Wait for tool-input args before deciding — formArgs starts empty on
+    // mount, which would otherwise look like "no options" and flash the
+    // free-text input open before the real args (and mode) arrive.
+    if (!prompt) return
     if (!hasOptions) {
       setInputSectionOpen(true)
       setInputSource('other')
     } else {
       setInputSectionOpen(false)
     }
-  }, [hasOptions])
+  }, [hasOptions, choicesOnly, prompt])
 
   useEffect(() => {
     if (inputSectionOpen && textareaRef.current) {
@@ -337,9 +441,10 @@ function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null
 
   const doSubmit = useCallback((value: string | null, action: SubmitAction, freeText?: string) => {
     if (isSubmitted) return
-    setLocalSubmitted(true)
+    // choicesOnly: no submitted latch — the user may stage a different option
+    if (!choicesOnly) setLocalSubmitted(true)
     onSubmit(value, action, freeText)
-  }, [isSubmitted, onSubmit])
+  }, [isSubmitted, choicesOnly, onSubmit])
 
   const handleOptionClick = (option: string) => {
     const freeText = inputSectionOpen ? textValue.trim() : undefined
@@ -422,31 +527,51 @@ function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null
         }}
       />
 
-      {(hasOptions || !isSubmitted) && (
+      {(hasOptions || (!isSubmitted && !choicesOnly)) && (
         <div className={`options-container ${useListLayout ? 'layout-list' : ''} ${useLeftAlign ? 'left-align' : ''}`}>
           {hasOptions && filteredOptions!.map((option) => (
-            <div key={option} className="split-button">
-              <button
-                type="button"
-                className={`split-main option-button ${selectedOption === option && !submittedWithText ? 'active' : ''} ${(inputSource === option && inputSectionOpen) || (selectedOption === option && submittedWithText) ? 'semi-active' : ''}`}
-                onClick={() => handleOptionClick(option)}
-                disabled={isSubmitted}
-              >
-                {option}
-              </button>
-              <button
-                type="button"
-                className={`split-edit option-button ${(inputSource === option && inputSectionOpen) || (selectedOption === option && submittedWithText) ? 'active' : ''} ${selectedOption === option && !submittedWithText ? 'semi-active' : ''}`}
-                onClick={() => toggleInputFromEdit(option)}
-                disabled={isSubmitted}
-                aria-label={`Add text to ${option}`}
-              >
-                <EditIcon />
-              </button>
-            </div>
+            choicesOnly ? (
+              <div key={option} className="split-button">
+                <button
+                  type="button"
+                  className={`split-main option-button ${selectedOption === option && selectedVia === 'main' ? 'active' : ''} ${selectedOption === option && selectedVia === 'edit' ? 'semi-active' : ''}`}
+                  onClick={() => doSubmit(option, 'option')}
+                >
+                  {option}
+                </button>
+                <button
+                  type="button"
+                  className={`split-edit option-button ${selectedOption === option && selectedVia === 'edit' ? 'active' : ''} ${selectedOption === option && selectedVia === 'main' ? 'semi-active' : ''}`}
+                  onClick={() => doSubmit(option, 'option-edit')}
+                  aria-label={`Insert ${option} with space for extra details`}
+                >
+                  <EditIcon />
+                </button>
+              </div>
+            ) : (
+              <div key={option} className="split-button">
+                <button
+                  type="button"
+                  className={`split-main option-button ${selectedOption === option && !submittedWithText ? 'active' : ''} ${(inputSource === option && inputSectionOpen) || (selectedOption === option && submittedWithText) ? 'semi-active' : ''}`}
+                  onClick={() => handleOptionClick(option)}
+                  disabled={isSubmitted}
+                >
+                  {option}
+                </button>
+                <button
+                  type="button"
+                  className={`split-edit option-button ${(inputSource === option && inputSectionOpen) || (selectedOption === option && submittedWithText) ? 'active' : ''} ${selectedOption === option && !submittedWithText ? 'semi-active' : ''}`}
+                  onClick={() => toggleInputFromEdit(option)}
+                  disabled={isSubmitted}
+                  aria-label={`Add text to ${option}`}
+                >
+                  <EditIcon />
+                </button>
+              </div>
+            )
           ))}
 
-          {hasOptions && showAdditionalFreeInputButton !== false && (
+          {hasOptions && !choicesOnly && showAdditionalFreeInputButton !== false && (
             <button
               type="button"
               className={`option-button something-else-btn ${(inputSectionOpen && inputSource === 'other') || (isSubmitted && !selectedOption && statusMessage && statusMessage !== 'Cancelled') ? 'active' : ''}`}
@@ -458,9 +583,9 @@ function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null
             </button>
           )}
 
-          <div className="cancel-spacer" />
+          {!choicesOnly && <div className="cancel-spacer" />}
 
-          {!inputSectionOpen && !isSubmitted && (
+          {!inputSectionOpen && !isSubmitted && !choicesOnly && (
             <button
               type="button"
               className="option-button cancel-btn"
@@ -470,6 +595,10 @@ function InputForm({ formArgs, onSubmit, submitted = false, statusMessage = null
             </button>
           )}
         </div>
+      )}
+
+      {infoHint && (
+        <div className="info-hint">{infoHint}</div>
       )}
 
       {inputSectionOpen && !isSubmitted && (
@@ -518,5 +647,9 @@ export default function App() {
   )
 
   if (isElectron) return <ElectronApp />
-  return <McpAppsApp />
+  return (
+    <McpAppsApp
+      variant={window.__MCP_UI_VARIANT__ === 'quick-replies' ? 'quick-replies' : 'form'}
+    />
+  )
 }

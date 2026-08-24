@@ -19,6 +19,7 @@ import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/proto
 
 import { AVAILABLE_TOOLS, isValidToolName } from './tools/index.js'
 import { USER_INPUT_FORM_RESOURCE, USER_INPUT_FORM_URI } from './tools/user-input-inline.js'
+import { QUICK_REPLIES_FORM_RESOURCE, QUICK_REPLIES_FORM_URI } from './tools/user-input-quick-replies.js'
 import { readInstructions } from './utils/instructions.js'
 
 // Increase listener limit on stdio streams to prevent MaxListenersExceededWarning
@@ -48,6 +49,7 @@ async function main() {
    * Available tools:
    * - user_input_inline__present_ui: Inline HTML form via MCP Apps protocol (recommended)
    * - user_input_inline__await_presented_ui: Retrieves response from present_ui
+   * - user_input_quick_replies: Non-blocking quick-reply buttons that pre-fill the chat input
    * - user_input_dialog: GUI-based input via Electron dialog
    * - user_input_elicitation: Input via MCP elicitation API (requires client support)
    */
@@ -105,6 +107,12 @@ async function main() {
           description: USER_INPUT_FORM_RESOURCE.description,
           mimeType: USER_INPUT_FORM_RESOURCE.mimeType,
         },
+        {
+          uri: QUICK_REPLIES_FORM_RESOURCE.uri,
+          name: QUICK_REPLIES_FORM_RESOURCE.name,
+          description: QUICK_REPLIES_FORM_RESOURCE.description,
+          mimeType: QUICK_REPLIES_FORM_RESOURCE.mimeType,
+        },
       ],
     }
   })
@@ -116,6 +124,10 @@ async function main() {
 
     if (request.params.uri === USER_INPUT_FORM_URI) {
       return USER_INPUT_FORM_RESOURCE.getContents()
+    }
+
+    if (request.params.uri === QUICK_REPLIES_FORM_URI) {
+      return QUICK_REPLIES_FORM_RESOURCE.getContents()
     }
 
     throw new Error(`Unknown resource: ${request.params.uri}`)
