@@ -45,11 +45,15 @@ NEXT: now you may continue with whatever prompt or task you were assigned
 
 ### `user_input_inline__present_ui` ⭐ Recommended
 
-Rich inline UI in the chat (requires MCP Apps support — VS Code, Claude Desktop). Behaviour depends on the mode (see [Configuration](#configuration)):
+Rich inline UI in the chat (requires MCP Apps support — VS Code, Claude Desktop).
 
-**Non-blocking mode (default)**: a multiple-choice button selector. Clicking a choice places its text into the chat send box (via the MCP Apps `ui/message` request), where you can add extra details before sending it as a normal chat message. The agent wraps up its turn and your answer arrives as your next message. Buttons stay clickable — click a different option to stage different text, or ignore the staged text and type your own reply.
+Shows option buttons, free-text input, or both. Each option has an edit pen so you can add context. After calling, the agent must call `user_input_inline__await_presented_ui` with the returned `requestId` to get your response (this instruction is included in the present UI response).
 
-**Blocking mode** (`USER_INPUT_INLINE_BLOCKING=true`): the classic form with option buttons, free-text input, edit pens for adding context to a choice, and a Cancel button. After calling, the agent must call `user_input_inline__await_presented_ui` with the returned `requestId` to get your response (this instruction is included in the present UI response); the tool call blocks until you submit.
+### `user_input_quick_replies`
+
+Inline quick-reply buttons (requires MCP Apps support) — suggested replies as a shorthand for typing, not an input form.
+
+Clicking an option places its text into the chat send box (via the MCP Apps `ui/message` request), where you can edit it or add detail before sending it as a normal chat message. Each option has an edit-pen segment that stages the text with a blank line ready for extra detail. Nothing blocks server-side: the agent ends its turn and your answer arrives as your next message. Buttons stay clickable — click a different option to stage different text, or ignore the staged text and type your own reply.
 
 ### `user_input_elicitation`
 
@@ -61,23 +65,7 @@ Opens an Electron GUI dialog window. The Electron binary is downloaded automatic
 
 ## Configuration
 
-**Inline mode**: By default the inline tool runs in **non-blocking** mode — responses are delivered through the chat send box via the MCP Apps `ui/message` request, and the `user_input_inline__await_presented_ui` / `__internal_do_not_use__submit_inline` tools aren't registered at all. Set `USER_INPUT_INLINE_BLOCKING` to `"true"` (or `"1"`) to restore the blocking two-tool pattern, where the agent's tool call waits for your submission:
-
-```json
-{
-  "servers": {
-    "user-input": {
-      "command": "npx",
-      "args": ["-y", "user-input-mcp"],
-      "env": {
-        "USER_INPUT_INLINE_BLOCKING": "true"
-      }
-    }
-  }
-}
-```
-
-**Timeout** (blocking mode only): By default there's no timeout — cancel anytime via the stop button. To set one:
+**Timeout**: By default there's no timeout — cancel anytime via the stop button. To set one:
 
 ```json
 {
@@ -122,15 +110,15 @@ src/
 ├── index.ts                       # MCP server entry point
 ├── docs/instructions.md           # LLM/agent integration instructions
 ├── tools/
-│   ├── user-input-inline.ts       # MCP Apps inline form tool
+│   ├── user-input-inline.ts       # MCP Apps inline form tool (blocking)
+│   ├── user-input-quick-replies.ts # MCP Apps quick-reply buttons (non-blocking)
 │   ├── user-input-dialog.ts       # Electron GUI dialog tool
 │   ├── user-input-elicitation.ts  # MCP elicitation API tool
 │   └── zod-utils.ts               # Zod → JSON Schema conversion
 ├── ui/
 │   └── App.tsx                    # Inline form React component
 └── utils/
-    ├── blocking-mode.ts           # USER_INPUT_INLINE_BLOCKING env parsing
-    └── instructions.ts            # Instructions loader (mode-aware)
+    └── instructions.ts            # Instructions loader
 ```
 
 ### Workflow

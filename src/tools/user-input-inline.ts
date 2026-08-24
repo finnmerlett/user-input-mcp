@@ -8,7 +8,6 @@ import { z } from 'zod'
 
 import { ToolWithHandler } from './types.js'
 import { toJsonSchema } from './zod-utils.js'
-import { isBlockingMode } from '../utils/blocking-mode.js'
 
 // Get the directory of the current module
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -71,32 +70,6 @@ const UserInputInlineSchema = z.object({
   ),
   showAdditionalFreeInputButton: coerceBoolean.describe(
     'Show an extra "Other..." option for pure free-text entry. Set true rather than adding your own "Other"-style item in options.',
-  ),
-})
-
-/**
- * Schema for user_input_inline__present_ui in non-blocking mode.
- * Pure multi-choice selector: options are required, and there is no
- * showAdditionalFreeInputButton — free text happens in the chat send box.
- */
-const UserInputInlineNonBlockingSchema = z.object({
-  prompt: z
-    .string()
-    .min(1, 'Prompt must not be empty')
-    .describe('The question or prompt to display to the user'),
-  title: coerceFromStringified(
-    z
-      .string()
-      .nullable()
-      .describe('Title for the input form, or null for no title'),
-  ),
-  options: coerceFromStringified(
-    z
-      .array(z.string())
-      .min(1, 'At least one option is required')
-      .describe(
-        "String array of choices (required). Clicking a choice places its text into the user's chat input box to send. For 3/4+ items, prefix options with numbers or letters to auto-left-align.",
-      ),
   ),
 })
 
@@ -239,99 +212,55 @@ function readInputFormHtml(): string {
   return readFileSync(htmlPath, 'utf-8')
 }
 
-const BLOCKING_DESCRIPTION =
-  'Display an inline interactive form to collect user input via rich inline UI (requires MCP Apps support). All params required: prompt (string), title (string or null), options (string array of choices or null for free-text only), showAdditionalFreeInputButton (bool — show an extra "Other..." option for pure free-text entry). After calling, you MUST call user_input_inline__await_presented_ui with the returned requestId.'
-
-const NON_BLOCKING_DESCRIPTION =
-  "Display inline multiple-choice buttons to collect user input (requires MCP Apps support). All params required: prompt (string), title (string or null), options (string array of choices, at least one). Clicking a choice places its text into the user's chat input box; their answer arrives as their NEXT CHAT MESSAGE. After calling, stop generating so the UI isn't pushed up the chat. For free-text questions, do not use this tool — ask directly in chat."
-
-/**
- * Handler for non-blocking mode: nothing waits server-side. The UI delivers
- * the user's choice via the MCP Apps ui/message request, so the response
- * arrives as the user's next chat message.
- */
-async function presentUiNonBlocking(args: unknown): Promise<ServerResult> {
-  const localArgs = UserInputInlineNonBlockingSchema.parse(args)
-
-  const agentInstruction =
-    'Input UI displayed. The user will send their response from the UI as their NEXT CHAT MESSAGE. Stop generating now so the input UI is not pushed up the chat.'
-
-  return {
-    content: [
-      {
-        type: 'text',
-        text: agentInstruction,
-      },
-    ],
-    structuredContent: {
-      agentInstruction,
-      blocking: false,
-      prompt: localArgs.prompt,
-      title: localArgs.title,
-      options: localArgs.options,
-      status: 'presented',
-    },
-  }
-}
-
-/**
- * Handler for blocking mode: the two-tool await pattern from story 001.
- */
-async function presentUiBlocking(args: unknown): Promise<ServerResult> {
-  // Validate input with Zod
-  const localArgs = UserInputInlineSchema.parse(args)
-
-  // Generate a unique request ID for this input request
-  const requestId = randomUUID()
-
-  // Initialize the pending request entry
-  pendingRequests.set(requestId, {
-    resolved: false,
-    resolvers: [],
-  })
-
-  // Return the parameters including requestId for the UI
-  // The UI will display the form and call __internal_do_not_use__submit_inline when user submits
-  // The agent should then call user_input_inline__await_presented_ui(requestId) to get the response
-  return {
-    content: [
-      {
-        type: 'text',
-        text: `Input UI displayed. IMPORTANT: you MUST NOW call the user-input mcp tool user_input_inline__await_presented_ui IMMEDIATELY with requestId: ${requestId}. DO NOT SKIP THIS STEP.`,
-      },
-    ],
-    structuredContent: {
-      agentInstruction: `Input UI displayed. IMPORTANT: you MUST NOW call the user-input mcp tool user_input_inline__await_presented_ui IMMEDIATELY with requestId: ${requestId}. DO NOT SKIP THIS STEP.`,
-      requestId,
-      blocking: true,
-      prompt: localArgs.prompt,
-      title: localArgs.title,
-      options: localArgs.options,
-      showAdditionalFreeInputButton: localArgs.showAdditionalFreeInputButton,
-      status: 'pending',
-    },
-  }
-}
-
 /**
  * MCP Apps-based user input tool.
  * Displays an interactive form UI for collecting user input.
- * Mode (blocking vs non-blocking) is fixed at startup via USER_INPUT_INLINE_BLOCKING.
  */
 export const USER_INPUT_INLINE_TOOL: ToolWithHandler = {
   name: 'user_input_inline__present_ui',
-  description: isBlockingMode() ? BLOCKING_DESCRIPTION : NON_BLOCKING_DESCRIPTION,
-  inputSchema: toJsonSchema(
-    isBlockingMode() ? UserInputInlineSchema : UserInputInlineNonBlockingSchema,
-  ),
+  description:
+    'Display an inline interactive form to collect user input via rich inline UI (requires MCP Apps support). All params required: prompt (string), title (string or null), options (string array of choices or null for free-text only), showAdditionalFreeInputButton (bool — show an extra "Other..." option for pure free-text entry). After calling, you MUST call user_input_inline__await_presented_ui with the returned requestId.',
+  inputSchema: toJsonSchema(UserInputInlineSchema),
   // UI metadata for MCP Apps integration
   _meta: {
     ui: {
       resourceUri: USER_INPUT_FORM_URI,
     },
   },
-  handler: async (args, _extra): Promise<ServerResult> =>
-    isBlockingMode() ? presentUiBlocking(args) : presentUiNonBlocking(args),
+  handler: async (args, _extra): Promise<ServerResult> => {
+    // Validate input with Zod
+    const localArgs = UserInputInlineSchema.parse(args)
+
+    // Generate a unique request ID for this input request
+    const requestId = randomUUID()
+
+    // Initialize the pending request entry
+    pendingRequests.set(requestId, {
+      resolved: false,
+      resolvers: [],
+    })
+
+    // Return the parameters including requestId for the UI
+    // The UI will display the form and call __internal_do_not_use__submit_inline when user submits
+    // The agent should then call user_input_inline__await_presented_ui(requestId) to get the response
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `Input UI displayed. IMPORTANT: you MUST NOW call the user-input mcp tool user_input_inline__await_presented_ui IMMEDIATELY with requestId: ${requestId}. DO NOT SKIP THIS STEP.`,
+        },
+      ],
+      structuredContent: {
+        agentInstruction: `Input UI displayed. IMPORTANT: you MUST NOW call the user-input mcp tool user_input_inline__await_presented_ui IMMEDIATELY with requestId: ${requestId}. DO NOT SKIP THIS STEP.`,
+        requestId,
+        prompt: localArgs.prompt,
+        title: localArgs.title,
+        options: localArgs.options,
+        showAdditionalFreeInputButton: localArgs.showAdditionalFreeInputButton,
+        status: 'pending',
+      },
+    }
+  },
 }
 
 /**

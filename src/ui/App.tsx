@@ -1,8 +1,9 @@
 /**
  * MCP Apps User Input Form - React Version
  *
- * Works in two modes:
- * - MCP Apps inline: uses @modelcontextprotocol/ext-apps/react hooks
+ * One bundle, three variants:
+ * - MCP Apps input form (blocking tool): uses @modelcontextprotocol/ext-apps/react hooks
+ * - MCP Apps quick replies (non-blocking tool): same hooks, selected by an injected flag
  * - Electron dialog: reads args from window.__ELECTRON_ARGS__, communicates via IPC
  */
 
@@ -13,10 +14,13 @@ import DOMPurify from 'dompurify'
 
 marked.use({ breaks: true })
 
-// Electron environment detection
+// Environment detection globals
 declare global {
   interface Window {
     __ELECTRON_ARGS__?: FormArgs
+    /** Injected ahead of the bundle by the quick-replies resource; absent
+     * when served as the input-form resource (the blocking tool's UI) */
+    __MCP_UI_VARIANT__?: string
   }
 }
 
@@ -50,7 +54,7 @@ interface FormArgs {
   showAdditionalFreeInputButton?: boolean
 }
 
-// 'option-edit' is only emitted in choicesOnly (non-blocking) mode: the
+// 'option-edit' is only emitted in choicesOnly (quick-replies) mode: the
 // edit-pen segment stages the option with trailing blank lines for detail
 type SubmitAction = 'option' | 'option-edit' | 'submit' | 'cancel'
 
@@ -104,17 +108,23 @@ function ElectronApp() {
   )
 }
 
-// Non-blocking mode info hint states
+// Quick-replies info hint states
 const STANDING_HINT = 'Click an option to insert text into the chat send box'
 const STAGED_HINT = 'Response placed in the chat box — press Enter to send'
 const SEND_REJECTED_HINT = "Couldn't insert into the chat box (it may already contain text)"
 const SEND_FAILED_HINT = 'Could not reach the chat box — please type your reply in chat'
 
-type McpMode = 'blocking' | 'non-blocking'
+// Which inline UI this render serves — fixed by the tool call (each tool has
+// its own resource URI), never inferred from result or storage state
+type UiVariant = 'form' | 'quick-replies'
 
-function McpAppsApp() {
+function McpAppsApp({ variant }: { variant: UiVariant }) {
+  const quickReplies = variant === 'quick-replies'
   const [requestId, setRequestId] = useState<string | null>(null)
-  const [mode, setMode] = useState<McpMode | null>(null)
+  // Legacy: results from the retired non-blocking mode of present_ui carry no
+  // requestId (and never wrote a localStorage entry), so no response can be
+  // collected — render them as the blocking form in its cancelled state
+  const [legacyCancelled, setLegacyCancelled] = useState(false)
   const [formArgs, setFormArgs] = useState<FormArgs>({})
 
   const { app, isConnected, error } = useApp({
@@ -130,18 +140,15 @@ function McpAppsApp() {
         if (result.structuredContent) {
           const sc = result.structuredContent as {
             requestId?: string
-            blocking?: boolean
             prompt?: string
             title?: string
             options?: string[]
             showAdditionalFreeInputButton?: boolean
           }
-          // Mode inference: results carry an explicit blocking flag since story
-          // 005. Historical results predate the flag but always carried a
-          // requestId, so they render with blocking behaviour.
-          if (sc.blocking === false) setMode('non-blocking')
-          else if (sc.blocking === true || sc.requestId) setMode('blocking')
-          if (sc.requestId) setRequestId(sc.requestId)
+          if (!quickReplies) {
+            if (sc.requestId) setRequestId(sc.requestId)
+            else setLegacyCancelled(true)
+          }
           if (sc.prompt) {
             setFormArgs({
               prompt: sc.prompt,
@@ -161,21 +168,21 @@ function McpAppsApp() {
   // Diagnostic: hosts may or may not declare the ui/message capability (see
   // story 005) — log what this host reports so we can add a proper check later
   useEffect(() => {
-    if (app && isConnected) {
+    if (quickReplies && app && isConnected) {
       console.log('[MCP] Host capabilities:', app.getHostCapabilities())
     }
-  }, [app, isConnected])
+  }, [quickReplies, app, isConnected])
 
   const STORAGE_KEY_PREFIX = 'mcp-user-input-completed-'
 
   const [submitted, setSubmitted] = useState(false)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [selectedOption, setSelectedOption] = useState<string | null>(null)
-  // Non-blocking mode: which segment of the split button last staged
+  // Quick replies: which segment of the split button last staged
   // successfully — drives the active/semi-active highlight pairing
   const [selectedVia, setSelectedVia] = useState<'main' | 'edit' | null>(null)
 
-  // Non-blocking mode: hint override (staging confirmation or send failure),
+  // Quick replies: hint override (staging confirmation or send failure),
   // persists until the next click or the app remounts — not time-based
   const [hintOverride, setHintOverride] = useState<string | null>(null)
 
@@ -205,9 +212,9 @@ function McpAppsApp() {
     action: SubmitAction,
     freeText?: string
   ) => {
-    if (!app || !mode) return
+    if (!app) return
 
-    if (mode === 'non-blocking') {
+    if (quickReplies) {
       // Nothing waits server-side: stage the choice in the host's chat input
       // via ui/message. The form stays interactive — the user can re-stage a
       // different option or discard the staged text and type their own reply.
@@ -293,7 +300,7 @@ function McpAppsApp() {
     } catch (err) {
       console.error('[MCP] Failed to store response:', err)
     }
-  }, [submitted, app, requestId, mode])
+  }, [submitted, app, requestId, quickReplies])
 
   if (error) {
     return <div className="form-container">Error: {error.message}</div>
@@ -311,12 +318,12 @@ function McpAppsApp() {
     <InputForm
       formArgs={formArgs}
       onSubmit={handleSubmit}
-      submitted={submitted}
-      statusMessage={statusMessage}
+      submitted={submitted || legacyCancelled}
+      statusMessage={legacyCancelled ? 'Cancelled' : statusMessage}
       selectedOption={selectedOption}
       selectedVia={selectedVia}
-      choicesOnly={mode !== 'blocking'}
-      infoHint={mode === 'non-blocking' ? (hintOverride ?? STANDING_HINT) : null}
+      choicesOnly={quickReplies}
+      infoHint={quickReplies ? (hintOverride ?? STANDING_HINT) : null}
       app={app}
     />
   )
@@ -328,13 +335,13 @@ interface InputFormProps {
   submitted?: boolean
   statusMessage?: string | null
   selectedOption?: string | null
-  /** Non-blocking mode: which split-button segment last staged successfully */
+  /** Quick replies: which split-button segment last staged successfully */
   selectedVia?: 'main' | 'edit' | null
-  /** Non-blocking mode: split-button choices only — no "Other..." button,
+  /** Quick replies: split-button choices only — no "Other..." button,
    * textarea, Submit or Cancel, and no submitted latch. Main segment stages
    * the quoted option; edit segment stages it with blank lines for detail. */
   choicesOnly?: boolean
-  /** Non-blocking mode: standing/transient hint shown below the options */
+  /** Quick replies: standing/transient hint shown below the options */
   infoHint?: string | null
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   app?: any
@@ -634,5 +641,9 @@ export default function App() {
   )
 
   if (isElectron) return <ElectronApp />
-  return <McpAppsApp />
+  return (
+    <McpAppsApp
+      variant={window.__MCP_UI_VARIANT__ === 'quick-replies' ? 'quick-replies' : 'form'}
+    />
+  )
 }
