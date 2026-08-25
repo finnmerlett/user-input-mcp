@@ -115,6 +115,16 @@ export function InputForm({ formArgs, onSubmit, submitted = false, statusMessage
   }
 
   const handleCancel = () => {
+    // Back out one level at a time: when the free-text section was opened by
+    // pressing an option's edit pen or the "Other..." button, Cancel just
+    // unpresses it. Only a Cancel with nothing pressed cancels the whole
+    // request. (In free-text-only mode the section auto-opens without any
+    // press, so Cancel there falls through to the real cancel.)
+    if (inputSectionOpen && hasOptions) {
+      setInputSectionOpen(false)
+      setInputSource(null)
+      return
+    }
     setInputSectionOpen(false)
     setInputSource(null)
     doSubmit(null, 'cancel', undefined)
